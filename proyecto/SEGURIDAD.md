@@ -1,0 +1,59 @@
+# Seguridad, Endurecimiento y Contingencia — Comuna Rider
+
+> Documento operativo de referencia para mantener las defensas activas al desarrollar nuevas funciones, pasar de beta cerrada a público abierto o responder ante incidentes.
+
+---
+
+## 1. Qué ya está protegido en producción
+
+- **Base de datos y control de acceso (Supabase RLS + `SECURITY DEFINER`):**
+  - Definido en [`supabase/schema.sql`](../supabase/schema.sql) y [`supabase/migration_hardening.sql`](../supabase/migration_hardening.sql).
+  - Funciones `STABLE SECURITY DEFINER` (`current_user_role`, `current_user_is_banned`, `current_user_is_admin`, `current_user_is_super_admin`, `current_user_is_cadete`) que evitan recursión infinita en políticas RLS.
+  - **Sin fuga de PII:** los visitantes no logueados (`anon`) no pueden consultar `profiles` (emails/WhatsApps), `shifts`, `directory_items`, `announcements`, reportes de Feria ni alertas `SOS` o `clientes`. Solo leen capas públicas del mapa (`gruas`, `lluvia`, `gomeria`).
+  - Los teléfonos de contacto en Turnos se obtienen únicamente para cadetes verificados mediante la función RPC `public.get_shift_contacts(target_ids uuid[])`.
+- **Triggers anti-escalada e integridad:**
+  - `enforce_profile_security`: impide que un usuario cambie su `role`, `score` o `is_banned`, bloquea modificaciones de cuentas suspendidas, protege la cuenta fundadora **Super Admin** (`mfdiony@gmail.com`) e impide que un Admin común nombre o degrade a otros Admins.
+  - `enforce_alert_update_security`: en actualizaciones comunitarias ("Sigue ahí", "Ya se fue", "Voy en camino", notas de clientes), impide modificar campos base (`user_id`, `title`, `description`, `category`, `type`, `badge`, `lat`, `lng`) y acota el incremento de `confirm_count` a `+1`.
+- **Protección contra desbordamientos e inyecciones:**
+  - **SQL Injection:** bloqueado porque todas las consultas pasan por el cliente parametrizado de Supabase / RPC tipados.
+  - **Tamaños y formatos (`CHECK` en SQL):** límites de longitud en textos, coordenadas geográficas acotadas a Jujuy (`lat` `-24.6..-23.8`, `lng` `-65.7..-64.8`), y validación de fotos (`avatar_url`, `image_url`) hasta `220 KB` con esquema `https://` o `data:image/(jpeg|webp);base64,`. En cliente, `compressAvatarFile` rechaza archivos mayores a `8 MB`.
+  - **API `/api/noticias` ([`api/noticias.js`](../api/noticias.js)):** validación anti-SSRF (`isSafePublicHttpUrl` bloquea `localhost`, IPs privadas y esquemas inseguros), descarga por stream acotada a ~48 KB (`readHtmlHeadBounded`), caché CDN (`s-maxage=1800`) + caché en memoria de 5 min y logging estructurado en errores `502`.
+- **Cliente, red y recuperación:**
+  - [`src/lib/supabase.js`](../src/lib/supabase.js): en producción (`import.meta.env.PROD`), ignora cualquier intento de sobreescribir la URL/key desde `localStorage`.
+  - [`vercel.json`](../vercel.json): cabeceras `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy` y `Permissions-Policy` restrictiva.
+  - [`src/components/ErrorBoundary.jsx`](../src/components/ErrorBoundary.jsx) + [`src/lib/errorUtils.js`](../src/lib/errorUtils.js): pantalla de rescate con limpieza de caché local y registro acotado de errores críticos en `public.client_error_logs` (máx. 8 eventos por sesión, sin tokens, contraseñas ni GPS exacto).
+
+---
+
+## 2. Pendientes antes de abrir de Beta Cerrada a Público General
+
+La app es segura para operar en **beta cerrada** con repartidores conocidos. Antes de difundir el link públicamente a cualquier persona, conviene cerrar estos 3 puntos contra **bots y spam automatizado**:
+
+1. **Rate limit anti-spam en Supabase (SQL):**
+   - Hoy no existe un tope por minuto en PostgreSQL si una cuenta recién registrada (`ciudadano`) usa un script directo contra la API para insertar cientos de pines en `alerts`, ni si un bot anónimo inserta filas basura directamente en `client_error_logs` (que hoy permite `INSERT` a `anon` para capturar errores previos al login).
+   - **Acción recomendada:** agregar en triggers un límite por `user_id` (ej. máx. 3 alertas cada 10 minutos para Nivel 1 y máx. 10 publicaciones/hora en `shifts`/`directory_items`) y exigir `authenticated` (o tope por ventana) en `client_error_logs`.
+2. **Anti-bots en registros (Supabase Auth):**
+   - Activar **CAPTCHA (Cloudflare Turnstile)** desde el panel de Supabase en **Authentication → Attack Protection** para frenar registros masivos automatizados y proteger el cupo horario de correos.
+3. **Rate Limiting en Vercel Firewall:**
+   - Desde el panel de Vercel → **Firewall**, crear una regla de *Rate Limiting* sobre `/api/noticias` (ej. máx. 30 requests por minuto por IP) para evitar ráfagas repetidas desde una misma IP.
+
+---
+
+## 3. Manual Rápido de Emergencia y Mantenimiento
+
+- **Ante un ataque de tráfico o ráfagas en la web:**
+  1. Entrar a **Vercel Dashboard → `comuna_rider` → Firewall**.
+  2. Activar **Attack Challenge Mode** (1 clic) para exigir verificación automática antes de servir la app.
+- **Ante spam o abuso desde una cuenta de usuario:**
+  1. Ir a **`/moderador`** → pestaña **Usuarios** → pulsar **Banear** (las políticas RLS y `enforce_profile_security` bloquean de inmediato toda escritura futura de esa cuenta).
+  2. Borrar sus alertas desde **Moderador → Alertas** o publicaciones desde **Feria**.
+- **Para revisar errores reportados en producción:**
+  - En **Supabase → Table Editor / SQL Editor**, consultar `public.client_error_logs` ordenado por `created_at desc`.
+- **Mantenimiento periódico de espacio (plan gratuito Supabase 500 MB):**
+  - Ejecutar en **Supabase → SQL Editor** (o con cuenta Admin):
+    ```sql
+    select public.cleanup_expired_records();
+    ```
+    *(Elimina alertas temporales de >12 días, turnos vencidos de >14 días, avisos vencidos de >7 días y logs de errores de >30 días).*
+- **Reversión de emergencia de políticas/triggers:**
+  - Si alguna actualización futura en Supabase causara un bloqueo imprevisto en RLS/triggers sin pérdida de tablas ni datos, ejecutar [`supabase/rollback_hardening.sql`](../supabase/rollback_hardening.sql) en el SQL Editor y revisar luego el diagnóstico.

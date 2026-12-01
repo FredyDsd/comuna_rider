@@ -48,7 +48,7 @@ comuna_rider/
 │   └── rollback_hardening.sql   # Reversión de emergencia de triggers/políticas
 ├── tests/
 │   └── hardening.test.mjs   # Suite de pruebas automatizadas (node:test)
-├── proyecto/                # Documentación viva del proyecto
+├── proyecto/                # Documentación viva del proyecto (CONTEXTO, DESICIONES, SEGURIDAD, FASES, PRUEBAS...)
 ├── index.html
 ├── vite.config.js
 ├── tailwind.config.js
@@ -76,3 +76,4 @@ VITE_SUPABASE_ANON_KEY=tu_anon_key_aqui
 - Los visitantes no logueados solo leen capas públicas del mapa (`gruas`, `lluvia`, `gomeria`), sin acceder a PII (`profiles`), `Turnos`, `Novedades`, `Feria` ni `SOS`.
 - Cada escritura en `alerts`, `shifts`, `directory_items` y `announcements` requiere autenticación en Supabase, queda trazada con `user_id` y está validada por RLS y triggers en PostgreSQL.
 - Toda regla vigente de negocio y UX se consulta en `proyecto/DESICIONES.md`.
+- El checklist de hardening, pendientes pre-público abierto y manual de contingencia se consultan en `proyecto/SEGURIDAD.md`.
