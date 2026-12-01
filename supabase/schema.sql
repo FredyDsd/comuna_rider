@@ -1,19 +1,12 @@
 -- ============================================================================
--- COMUNA RIDER JUJUY — ESQUEMA SQL Y POLÍTICAS RLS (SUPABASE)
--- Ejecutar este script en el SQL Editor de Supabase:
--- https://app.supabase.com -> SQL Editor -> New Query
+-- COMUNA RIDER JUJUY — ESQUEMA SQL CANÓNICO ENDURECIDO Y RLS (SUPABASE)
+-- Para BD ya existente, ejecutar: supabase/migration_hardening.sql
 -- ============================================================================
 
--- Extensión para UUIDs
 create extension if not exists "pgcrypto";
 
 -- ============================================================================
--- 1. TABLA: profiles (Roles de USUARIOS.md)
--- Niveles:
---   Nivel 1 (Ciudadano base): 'ciudadano' (ve/usa Mapa y Directorio; solicita alta)
---   Nivel 2 (Cadete Verificado): 'cadete_verificado' (ve Turnos, Calculadora, Mapa, Directorio)
---   Nivel 3 (Emprendedor): 'cadete_emprendedor' (publica en Mercado Cadete)
---   Nivel 4 (Moderador WhatsApp): 'admin' (aprueba solicitudes Nivel 2, borra alertas y banea)
+-- 1. TABLA: profiles
 -- ============================================================================
 create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
@@ -39,66 +32,8 @@ create table if not exists public.profiles (
 
 alter table public.profiles enable row level security;
 
--- Políticas RLS para profiles
-drop policy if exists "Perfiles visibles para todos" on public.profiles;
-create policy "Perfiles visibles para todos"
-  on public.profiles for select
-  using (true);
-
-drop policy if exists "Usuario puede crear su propio perfil" on public.profiles;
-create policy "Usuario puede crear su propio perfil"
-  on public.profiles for insert
-  to authenticated
-  with check (auth.uid() = id);
-
-drop policy if exists "Usuario o admin puede actualizar perfil" on public.profiles;
-create policy "Usuario o admin puede actualizar perfil"
-  on public.profiles for update
-  to authenticated
-  using (
-    auth.uid() = id
-    or exists (
-      select 1 from public.profiles p
-      where p.id = auth.uid() and p.role = 'admin'
-    )
-  )
-  with check (
-    auth.uid() = id
-    or exists (
-      select 1 from public.profiles p
-      where p.id = auth.uid() and p.role = 'admin'
-    )
-  );
-
--- Trigger automático para crear perfil Nivel 1 ('ciudadano') al registrarse en Supabase Auth
-create or replace function public.handle_new_user()
-returns trigger
-language plpgsql
-security definer set search_path = public
-as $$
-begin
-  insert into public.profiles (id, email, full_name, role, vehicle, zone)
-  values (
-    new.id,
-    new.email,
-    coalesce(new.raw_user_meta_data->>'full_name', split_part(new.email, '@', 1), 'Vecino Jujuy'),
-    'ciudadano',
-    coalesce(new.raw_user_meta_data->>'vehicle', 'Moto'),
-    coalesce(new.raw_user_meta_data->>'zone', 'Centro')
-  )
-  on conflict (id) do nothing;
-  return new;
-end;
-$$;
-
-drop trigger if exists on_auth_user_created on auth.users;
-create trigger on_auth_user_created
-  after insert on auth.users
-  for each row execute procedure public.handle_new_user();
-
 -- ============================================================================
--- 2. TABLA: alerts (Pines de Alerta en el Mapa de Jujuy)
--- Trazabilidad obligatoria: vinculada a user_id de Supabase Auth
+-- 2. TABLA: alerts
 -- ============================================================================
 create table if not exists public.alerts (
   id uuid primary key default gen_random_uuid(),
@@ -123,56 +58,8 @@ create table if not exists public.alerts (
 
 alter table public.alerts enable row level security;
 
--- Políticas RLS para alerts
--- Nivel 1 (Visitante) y todos pueden leer el mapa
-drop policy if exists "Alertas visibles para todos (incluyendo visitantes)" on public.alerts;
-create policy "Alertas visibles para todos (incluyendo visitantes)"
-  on public.alerts for select
-  using (true);
-
--- Usuarios autenticados no baneados (Nivel 1 Ciudadano + Cadetes + Moderadores) pueden crear alertas
-drop policy if exists "Solo cadetes verificados crean alertas" on public.alerts;
-drop policy if exists "Usuarios registrados no baneados crean alertas" on public.alerts;
-create policy "Usuarios registrados no baneados crean alertas"
-  on public.alerts for insert
-  to authenticated
-  with check (
-    auth.uid() = user_id
-    and exists (
-      select 1 from public.profiles p
-      where p.id = auth.uid()
-        and p.is_banned = false
-        and p.role in ('ciudadano', 'visitante', 'cadete_verificado', 'cadete_emprendedor', 'admin')
-    )
-  );
-
--- Usuarios autenticados pueden confirmar alertas (actualizar confirm_count)
-drop policy if exists "Cadetes registrados pueden actualizar confirmaciones" on public.alerts;
-create policy "Cadetes registrados pueden actualizar confirmaciones"
-  on public.alerts for update
-  to authenticated
-  using (
-    exists (
-      select 1 from public.profiles p
-      where p.id = auth.uid() and p.is_banned = false
-    )
-  );
-
--- Autor de la alerta o Administrador puede borrar alertas
-drop policy if exists "Autor o admin puede borrar alerta" on public.alerts;
-create policy "Autor o admin puede borrar alerta"
-  on public.alerts for delete
-  to authenticated
-  using (
-    auth.uid() = user_id
-    or exists (
-      select 1 from public.profiles p
-      where p.id = auth.uid() and p.role = 'admin'
-    )
-  );
-
 -- ============================================================================
--- 3. TABLA: shifts (Tablón Comunitario de Turnos)
+-- 3. TABLA: shifts
 -- ============================================================================
 create table if not exists public.shifts (
   id uuid primary key default gen_random_uuid(),
@@ -195,57 +82,8 @@ create table if not exists public.shifts (
 
 alter table public.shifts enable row level security;
 
--- Políticas RLS para shifts
--- Nivel 1 (Visitante) y todos pueden ver el tablón de turnos
-drop policy if exists "Turnos visibles para todos" on public.shifts;
-create policy "Turnos visibles para todos"
-  on public.shifts for select
-  using (true);
-
--- Solo usuarios autenticados Nivel 2+ pueden publicar turnos vinculados a su user_id
-drop policy if exists "Solo cadetes verificados publican turnos" on public.shifts;
-create policy "Solo cadetes verificados publican turnos"
-  on public.shifts for insert
-  to authenticated
-  with check (
-    auth.uid() = user_id
-    and exists (
-      select 1 from public.profiles p
-      where p.id = auth.uid()
-        and p.is_banned = false
-        and p.role in ('cadete_verificado', 'cadete_emprendedor', 'admin')
-    )
-  );
-
--- Cadetes verificados pueden tomar un turno o editar el propio
-drop policy if exists "Cadetes verificados pueden tomar o actualizar turnos" on public.shifts;
-create policy "Cadetes verificados pueden tomar o actualizar turnos"
-  on public.shifts for update
-  to authenticated
-  using (
-    exists (
-      select 1 from public.profiles p
-      where p.id = auth.uid()
-        and p.is_banned = false
-        and p.role in ('cadete_verificado', 'cadete_emprendedor', 'admin')
-    )
-  );
-
--- Autor del turno o Administrador puede borrar el turno (Criterio PRUEBAS.md Fase 4)
-drop policy if exists "Autor o admin puede borrar turno" on public.shifts;
-create policy "Autor o admin puede borrar turno"
-  on public.shifts for delete
-  to authenticated
-  using (
-    auth.uid() = user_id
-    or exists (
-      select 1 from public.profiles p
-      where p.id = auth.uid() and p.role = 'admin'
-    )
-  );
-
 -- ============================================================================
--- 4. TABLA: directory_items (Directorio Local Jujuy + Mercado Cadete)
+-- 4. TABLA: directory_items
 -- ============================================================================
 create table if not exists public.directory_items (
   id uuid primary key default gen_random_uuid(),
@@ -273,55 +111,8 @@ create table if not exists public.directory_items (
 
 alter table public.directory_items enable row level security;
 
--- Políticas RLS para directory_items
--- Todos pueden leer el directorio y el mercado
-drop policy if exists "Directorio y mercado visible para todos" on public.directory_items;
-create policy "Directorio y mercado visible para todos"
-  on public.directory_items for select
-  using (true);
-
--- Solo Nivel 3 ('cadete_emprendedor') o 'admin' pueden publicar en el Mercado Cadete
-drop policy if exists "Cadete Emprendedor o Admin publica en Mercado" on public.directory_items;
-create policy "Cadete Emprendedor o Admin publica en Mercado"
-  on public.directory_items for insert
-  to authenticated
-  with check (
-    auth.uid() = user_id
-    and exists (
-      select 1 from public.profiles p
-      where p.id = auth.uid()
-        and p.is_banned = false
-        and p.role in ('cadete_emprendedor', 'admin')
-    )
-  );
-
--- Autor de la publicación o Admin puede editar/borrar en el mercado
-drop policy if exists "Autor o admin actualiza item de directorio" on public.directory_items;
-create policy "Autor o admin actualiza item de directorio"
-  on public.directory_items for update
-  to authenticated
-  using (
-    auth.uid() = user_id
-    or exists (
-      select 1 from public.profiles p
-      where p.id = auth.uid() and p.role = 'admin'
-    )
-  );
-
-drop policy if exists "Autor o admin borra item de directorio" on public.directory_items;
-create policy "Autor o admin borra item de directorio"
-  on public.directory_items for delete
-  to authenticated
-  using (
-    auth.uid() = user_id
-    or exists (
-      select 1 from public.profiles p
-      where p.id = auth.uid() and p.role = 'admin'
-    )
-  );
-
 -- ============================================================================
--- 5. TABLA: announcements (Avisos Oficiales del Administrador)
+-- 5. TABLA: announcements
 -- ============================================================================
 create table if not exists public.announcements (
   id uuid primary key default gen_random_uuid(),
@@ -337,18 +128,358 @@ create table if not exists public.announcements (
 
 alter table public.announcements enable row level security;
 
+-- ============================================================================
+-- 6. TABLA: client_error_logs (Monitoreo liviano de beta / producción)
+-- ============================================================================
+create table if not exists public.client_error_logs (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid references auth.users(id) on delete set null,
+  scope text not null,
+  message text not null,
+  route text,
+  meta text,
+  created_at timestamptz not null default now()
+);
+
+alter table public.client_error_logs enable row level security;
+
+-- ============================================================================
+-- 7. FUNCIONES AUXILIARES SECURITY DEFINER (Evitan recursión infinita en RLS)
+-- ============================================================================
+create or replace function public.current_user_role()
+returns text
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select p.role
+  from public.profiles p
+  where p.id = auth.uid()
+  limit 1;
+$$;
+
+create or replace function public.current_user_is_banned()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select coalesce((
+    select p.is_banned
+    from public.profiles p
+    where p.id = auth.uid()
+    limit 1
+  ), false);
+$$;
+
+create or replace function public.current_user_is_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1
+    from public.profiles p
+    where p.id = auth.uid()
+      and p.is_banned = false
+      and p.role = 'admin'
+  );
+$$;
+
+create or replace function public.current_user_is_super_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1
+    from public.profiles p
+    where p.id = auth.uid()
+      and p.is_banned = false
+      and p.role = 'admin'
+      and (
+        lower(coalesce(p.email, '')) = 'mfdiony@gmail.com'
+        or p.score = 100
+      )
+  );
+$$;
+
+create or replace function public.current_user_is_cadete()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1
+    from public.profiles p
+    where p.id = auth.uid()
+      and p.is_banned = false
+      and p.role in ('cadete_verificado', 'cadete_emprendedor', 'admin')
+  );
+$$;
+
+create or replace function public.get_shift_contacts(target_ids uuid[])
+returns table (id uuid, whatsapp text)
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+begin
+  if not public.current_user_is_cadete() then
+    return;
+  end if;
+
+  return query
+  select p.id, p.whatsapp
+  from public.profiles p
+  where p.id = any(target_ids)
+    and p.is_banned = false
+    and p.whatsapp is not null
+    and length(trim(p.whatsapp)) > 0;
+end;
+$$;
+
+grant execute on function public.current_user_role() to anon, authenticated;
+grant execute on function public.current_user_is_banned() to anon, authenticated;
+grant execute on function public.current_user_is_admin() to anon, authenticated;
+grant execute on function public.current_user_is_super_admin() to anon, authenticated;
+grant execute on function public.current_user_is_cadete() to anon, authenticated;
+grant execute on function public.get_shift_contacts(uuid[]) to authenticated;
+
+-- ============================================================================
+-- 8. POLÍTICAS RLS ENDURECIDAS
+-- ============================================================================
+
+-- PROFILES
+drop policy if exists "Perfiles visibles para todos" on public.profiles;
+drop policy if exists "Usuario o admin ve perfiles" on public.profiles;
+create policy "Usuario o admin ve perfiles"
+  on public.profiles for select
+  to authenticated
+  using (
+    auth.uid() = id
+    or public.current_user_is_admin()
+  );
+
+drop policy if exists "Usuario puede crear su propio perfil" on public.profiles;
+create policy "Usuario puede crear su propio perfil"
+  on public.profiles for insert
+  to authenticated
+  with check (auth.uid() = id);
+
+drop policy if exists "Usuario o admin puede actualizar perfil" on public.profiles;
+create policy "Usuario o admin puede actualizar perfil"
+  on public.profiles for update
+  to authenticated
+  using (
+    (auth.uid() = id and not public.current_user_is_banned())
+    or public.current_user_is_admin()
+  )
+  with check (
+    (auth.uid() = id and not public.current_user_is_banned())
+    or public.current_user_is_admin()
+  );
+
+-- ALERTS
+drop policy if exists "Alertas visibles para todos (incluyendo visitantes)" on public.alerts;
+drop policy if exists "Mapa público visible para visitantes y ciudadanos" on public.alerts;
+create policy "Mapa público visible para visitantes y ciudadanos"
+  on public.alerts for select
+  using (
+    category in ('gruas', 'lluvia', 'gomeria')
+    and coalesce(badge, '') not in ('🚩 Reporte Feria', '📢 Aviso Admin')
+  );
+
+drop policy if exists "Alertas Nivel 2+ visibles para cadetes" on public.alerts;
+create policy "Alertas Nivel 2+ visibles para cadetes"
+  on public.alerts for select
+  to authenticated
+  using (
+    public.current_user_is_cadete()
+    and coalesce(badge, '') <> '🚩 Reporte Feria'
+  );
+
+drop policy if exists "Reportes y alertas visibles para admin" on public.alerts;
+create policy "Reportes y alertas visibles para admin"
+  on public.alerts for select
+  to authenticated
+  using (public.current_user_is_admin());
+
+drop policy if exists "Solo cadetes verificados crean alertas" on public.alerts;
+drop policy if exists "Usuarios registrados no baneados crean alertas" on public.alerts;
+create policy "Usuarios registrados no baneados crean alertas"
+  on public.alerts for insert
+  to authenticated
+  with check (
+    auth.uid() = user_id
+    and not public.current_user_is_banned()
+    and (
+      (coalesce(badge, '') = '📢 Aviso Admin' and public.current_user_is_admin())
+      or (
+        coalesce(badge, '') <> '📢 Aviso Admin'
+        and (
+          (
+            (category in ('sos', 'cuponeros') or type = 'sos' or coalesce(badge, '') = '🚩 Reporte Feria')
+            and public.current_user_is_cadete()
+          )
+          or (
+            category in ('gruas', 'lluvia', 'gomeria')
+            and type <> 'sos'
+            and coalesce(badge, '') <> '🚩 Reporte Feria'
+          )
+        )
+      )
+    )
+  );
+
+drop policy if exists "Cadetes registrados pueden actualizar confirmaciones" on public.alerts;
+create policy "Cadetes registrados pueden actualizar confirmaciones"
+  on public.alerts for update
+  to authenticated
+  using (
+    not public.current_user_is_banned()
+    and (
+      category not in ('sos', 'cuponeros')
+      or public.current_user_is_cadete()
+    )
+  )
+  with check (
+    not public.current_user_is_banned()
+    and (
+      category not in ('sos', 'cuponeros')
+      or public.current_user_is_cadete()
+    )
+  );
+
+drop policy if exists "Autor o admin puede borrar alerta" on public.alerts;
+create policy "Autor o admin puede borrar alerta"
+  on public.alerts for delete
+  to authenticated
+  using (
+    public.current_user_is_admin()
+    or (
+      auth.uid() = user_id
+      and not public.current_user_is_banned()
+      and category not in ('gomeria', 'cuponeros')
+      and coalesce(badge, '') not in ('🚩 Reporte Feria', '📢 Aviso Admin')
+    )
+  );
+
+-- SHIFTS
+drop policy if exists "Turnos visibles para todos" on public.shifts;
+drop policy if exists "Cadetes verificados ven turnos" on public.shifts;
+create policy "Cadetes verificados ven turnos"
+  on public.shifts for select
+  to authenticated
+  using (public.current_user_is_cadete());
+
+drop policy if exists "Solo cadetes verificados publican turnos" on public.shifts;
+create policy "Solo cadetes verificados publican turnos"
+  on public.shifts for insert
+  to authenticated
+  with check (
+    auth.uid() = user_id
+    and public.current_user_is_cadete()
+    and (
+      public.current_user_is_admin()
+      or exists (
+        select 1 from public.profiles p
+        where p.id = auth.uid()
+          and p.verification_status = 'approved'
+          and p.avatar_url is not null
+          and p.avatar_url not like '%photo-1534528741775-53994a69daeb%'
+      )
+    )
+  );
+
+drop policy if exists "Cadetes verificados pueden tomar o actualizar turnos" on public.shifts;
+drop policy if exists "Autor o admin actualiza turno" on public.shifts;
+create policy "Autor o admin actualiza turno"
+  on public.shifts for update
+  to authenticated
+  using (
+    (auth.uid() = user_id and not public.current_user_is_banned())
+    or public.current_user_is_admin()
+  )
+  with check (
+    (auth.uid() = user_id and not public.current_user_is_banned())
+    or public.current_user_is_admin()
+  );
+
+drop policy if exists "Autor o admin puede borrar turno" on public.shifts;
+create policy "Autor o admin puede borrar turno"
+  on public.shifts for delete
+  to authenticated
+  using (
+    (auth.uid() = user_id and not public.current_user_is_banned())
+    or public.current_user_is_admin()
+  );
+
+-- DIRECTORY_ITEMS
+drop policy if exists "Directorio y mercado visible para todos" on public.directory_items;
+drop policy if exists "Cadetes verificados ven feria" on public.directory_items;
+create policy "Cadetes verificados ven feria"
+  on public.directory_items for select
+  to authenticated
+  using (public.current_user_is_cadete());
+
+drop policy if exists "Cadete Emprendedor o Admin publica en Mercado" on public.directory_items;
+create policy "Cadete Emprendedor o Admin publica en Mercado"
+  on public.directory_items for insert
+  to authenticated
+  with check (
+    auth.uid() = user_id
+    and not public.current_user_is_banned()
+    and (
+      public.current_user_is_admin()
+      or (
+        public.current_user_role() = 'cadete_emprendedor'
+        and exists (
+          select 1 from public.profiles p
+          where p.id = auth.uid()
+            and p.verification_status = 'approved'
+        )
+      )
+    )
+  );
+
+drop policy if exists "Autor o admin actualiza item de directorio" on public.directory_items;
+create policy "Autor o admin actualiza item de directorio"
+  on public.directory_items for update
+  to authenticated
+  using (
+    (auth.uid() = user_id and not public.current_user_is_banned())
+    or public.current_user_is_admin()
+  )
+  with check (
+    (auth.uid() = user_id and not public.current_user_is_banned())
+    or public.current_user_is_admin()
+  );
+
+drop policy if exists "Autor o admin borra item de directorio" on public.directory_items;
+create policy "Autor o admin borra item de directorio"
+  on public.directory_items for delete
+  to authenticated
+  using (
+    (auth.uid() = user_id and not public.current_user_is_banned())
+    or public.current_user_is_admin()
+  );
+
+-- ANNOUNCEMENTS
 drop policy if exists "Cadetes verificados leen avisos oficiales" on public.announcements;
 create policy "Cadetes verificados leen avisos oficiales"
   on public.announcements for select
   to authenticated
-  using (
-    exists (
-      select 1 from public.profiles p
-      where p.id = auth.uid()
-        and p.is_banned = false
-        and p.role in ('cadete_verificado', 'cadete_emprendedor', 'admin')
-    )
-  );
+  using (public.current_user_is_cadete());
 
 drop policy if exists "Solo admin publica avisos oficiales" on public.announcements;
 create policy "Solo admin publica avisos oficiales"
@@ -356,38 +487,453 @@ create policy "Solo admin publica avisos oficiales"
   to authenticated
   with check (
     auth.uid() = user_id
-    and exists (
-      select 1 from public.profiles p
-      where p.id = auth.uid()
-        and p.is_banned = false
-        and p.role = 'admin'
-    )
+    and public.current_user_is_admin()
   );
 
 drop policy if exists "Solo admin actualiza avisos oficiales" on public.announcements;
 create policy "Solo admin actualiza avisos oficiales"
   on public.announcements for update
   to authenticated
-  using (
-    exists (
-      select 1 from public.profiles p
-      where p.id = auth.uid()
-        and p.is_banned = false
-        and p.role = 'admin'
-    )
-  );
+  using (public.current_user_is_admin())
+  with check (public.current_user_is_admin());
 
 drop policy if exists "Solo admin borra avisos oficiales" on public.announcements;
 create policy "Solo admin borra avisos oficiales"
   on public.announcements for delete
   to authenticated
-  using (
-    exists (
-      select 1 from public.profiles p
-      where p.id = auth.uid()
-        and p.is_banned = false
-        and p.role = 'admin'
-    )
+  using (public.current_user_is_admin());
+
+-- CLIENT_ERROR_LOGS
+drop policy if exists "Cualquiera registra error cliente acotado" on public.client_error_logs;
+create policy "Cualquiera registra error cliente acotado"
+  on public.client_error_logs for insert
+  to anon, authenticated
+  with check (
+    (user_id is null or user_id = auth.uid())
+    and char_length(scope) between 1 and 60
+    and char_length(message) between 1 and 500
+    and (route is null or char_length(route) <= 120)
+    and (meta is null or char_length(meta) <= 1000)
   );
 
+drop policy if exists "Solo admin lee errores cliente" on public.client_error_logs;
+create policy "Solo admin lee errores cliente"
+  on public.client_error_logs for select
+  to authenticated
+  using (public.current_user_is_admin());
 
+drop policy if exists "Solo admin borra errores cliente" on public.client_error_logs;
+create policy "Solo admin borra errores cliente"
+  on public.client_error_logs for delete
+  to authenticated
+  using (public.current_user_is_admin());
+
+-- ============================================================================
+-- 9. TRIGGERS DE INTEGRIDAD Y ANTI-ESCALADA DE PRIVILEGIOS
+-- ============================================================================
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  is_founder boolean := lower(coalesce(new.email, '')) = 'mfdiony@gmail.com';
+begin
+  insert into public.profiles (
+    id,
+    email,
+    full_name,
+    role,
+    verification_status,
+    vehicle,
+    zone,
+    score,
+    is_banned
+  )
+  values (
+    new.id,
+    new.email,
+    left(coalesce(nullif(trim(new.raw_user_meta_data->>'full_name'), ''), split_part(coalesce(new.email, ''), '@', 1), 'Vecino Jujuy'), 80),
+    case when is_founder then 'admin' else 'ciudadano' end,
+    case when is_founder then 'approved' else 'none' end,
+    case when (new.raw_user_meta_data->>'vehicle') in ('Moto', 'Bici') then (new.raw_user_meta_data->>'vehicle') else 'Moto' end,
+    left(coalesce(nullif(trim(new.raw_user_meta_data->>'zone'), ''), 'Centro'), 60),
+    case when is_founder then 100 else 98 end,
+    false
+  )
+  on conflict (id) do nothing;
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute procedure public.handle_new_user();
+
+create or replace function public.enforce_profile_security()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  actor_is_admin boolean;
+  actor_is_super boolean;
+  target_is_founder boolean;
+begin
+  -- Permite mantenimiento directo desde SQL Editor / servicio postgres
+  if auth.uid() is null and session_user in ('postgres', 'supabase_admin') then
+    return new;
+  end if;
+
+  actor_is_admin := public.current_user_is_admin();
+  actor_is_super := public.current_user_is_super_admin();
+
+  if tg_op = 'INSERT' then
+    if auth.uid() is null or new.id <> auth.uid() then
+      raise exception 'Solo podés crear tu propio perfil.';
+    end if;
+
+    target_is_founder := lower(coalesce(new.email, '')) = 'mfdiony@gmail.com';
+    if target_is_founder then
+      new.role := 'admin';
+      new.score := 100;
+      new.verification_status := 'approved';
+      new.is_banned := false;
+    else
+      new.role := 'ciudadano';
+      new.score := 98;
+      new.is_banned := false;
+      if new.verification_status not in ('none', 'pending') then
+        new.verification_status := 'none';
+      end if;
+    end if;
+    return new;
+  end if;
+
+  -- UPDATE
+  target_is_founder := lower(coalesce(old.email, '')) = 'mfdiony@gmail.com' or old.score = 100;
+
+  -- Edición sobre la propia fila
+  if old.id = auth.uid() then
+    if lower(coalesce(old.email, '')) = 'mfdiony@gmail.com' then
+      new.role := 'admin';
+      new.score := 100;
+      new.verification_status := 'approved';
+      new.is_banned := false;
+      new.email := old.email;
+      return new;
+    end if;
+
+    if old.is_banned then
+      raise exception 'Cuenta suspendida.';
+    end if;
+
+    if new.email is distinct from old.email then
+      raise exception 'No podés modificar tu email de perfil.';
+    end if;
+
+    if not actor_is_super then
+      if new.role is distinct from old.role
+        or new.score is distinct from old.score
+        or new.is_banned is distinct from old.is_banned then
+        raise exception 'No tenés permiso para cambiar rol, puntaje o estado de suspensión.';
+      end if;
+    end if;
+
+    if new.verification_status is distinct from old.verification_status then
+      if old.role = 'admin' and new.verification_status = 'approved' then
+        null;
+      elsif new.verification_status <> 'pending' then
+        raise exception 'Solo podés enviar tu verificación a estado pendiente.';
+      end if;
+    end if;
+
+    return new;
+  end if;
+
+  -- Edición por otro usuario (requiere Admin o Super Admin)
+  if not actor_is_admin then
+    raise exception 'No tenés permiso para modificar perfiles ajenos.';
+  end if;
+
+  new.email := old.email;
+
+  if target_is_founder then
+    raise exception 'La cuenta Super Admin está protegida.';
+  end if;
+
+  if not actor_is_super then
+    if old.role = 'admin' or new.role = 'admin' or new.score = 100 or new.score is distinct from old.score then
+      raise exception 'Solo el Super Admin puede nombrar o modificar Administradores.';
+    end if;
+  else
+    if new.role = 'admin' then
+      new.score := 98;
+    end if;
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_enforce_profile_security on public.profiles;
+create trigger trg_enforce_profile_security
+  before insert or update on public.profiles
+  for each row execute procedure public.enforce_profile_security();
+
+create or replace function public.enforce_alert_update_security()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  if auth.uid() is null and session_user in ('postgres', 'supabase_admin') then
+    return new;
+  end if;
+
+  if public.current_user_is_admin() then
+    return new;
+  end if;
+
+  if coalesce(old.badge, '') in ('🚩 Reporte Feria', '📢 Aviso Admin') then
+    raise exception 'Solo administradores pueden editar avisos o reportes.';
+  end if;
+
+  if new.id is distinct from old.id
+    or new.user_id is distinct from old.user_id
+    or new.author_name is distinct from old.author_name
+    or new.vehicle is distinct from old.vehicle
+    or new.type is distinct from old.type
+    or new.category is distinct from old.category
+    or new.badge is distinct from old.badge
+    or new.title is distinct from old.title
+    or new.description is distinct from old.description
+    or new.zone is distinct from old.zone
+    or new.lat is distinct from old.lat
+    or new.lng is distinct from old.lng
+    or new.verified is distinct from old.verified
+    or new.created_at is distinct from old.created_at then
+    raise exception 'Solo podés confirmar vigencia o sumar notas/ayuda en una alerta.';
+  end if;
+
+  if new.confirm_count < old.confirm_count or new.confirm_count > old.confirm_count + 1 then
+    raise exception 'Incremento de confirm_count inválido.';
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_enforce_alert_update_security on public.alerts;
+create trigger trg_enforce_alert_update_security
+  before update on public.alerts
+  for each row execute procedure public.enforce_alert_update_security();
+
+-- ============================================================================
+-- 10. CONSTRAINTS DE LONGITUD, FORMATO E ÍNDICES
+-- ============================================================================
+do $$
+begin
+  alter table public.profiles add constraint chk_profiles_full_name_len check (char_length(full_name) <= 80) not valid;
+exception when duplicate_object then null; end $$;
+do $$
+begin
+  alter table public.profiles add constraint chk_profiles_email_len check (email is null or char_length(email) <= 160) not valid;
+exception when duplicate_object then null; end $$;
+do $$
+begin
+  alter table public.profiles add constraint chk_profiles_whatsapp_len check (whatsapp is null or char_length(whatsapp) <= 32) not valid;
+exception when duplicate_object then null; end $$;
+do $$
+begin
+  alter table public.profiles add constraint chk_profiles_zone_len check (char_length(zone) <= 60) not valid;
+exception when duplicate_object then null; end $$;
+do $$
+begin
+  alter table public.profiles add constraint chk_profiles_avatar_safe check (
+    avatar_url is null
+    or (
+      char_length(avatar_url) <= 220000
+      and (
+        avatar_url like 'https://%'
+        or avatar_url like 'data:image/jpeg;base64,%'
+        or avatar_url like 'data:image/webp;base64,%'
+      )
+    )
+  ) not valid;
+exception when duplicate_object then null; end $$;
+
+do $$
+begin
+  alter table public.alerts add constraint chk_alerts_title_len check (char_length(trim(title)) between 1 and 160) not valid;
+exception when duplicate_object then null; end $$;
+do $$
+begin
+  alter table public.alerts add constraint chk_alerts_desc_len check (char_length(description) <= 1200) not valid;
+exception when duplicate_object then null; end $$;
+do $$
+begin
+  alter table public.alerts add constraint chk_alerts_author_len check (char_length(author_name) <= 100) not valid;
+exception when duplicate_object then null; end $$;
+do $$
+begin
+  alter table public.alerts add constraint chk_alerts_badge_len check (char_length(badge) <= 80) not valid;
+exception when duplicate_object then null; end $$;
+do $$
+begin
+  alter table public.alerts add constraint chk_alerts_zone_len check (char_length(zone) <= 120) not valid;
+exception when duplicate_object then null; end $$;
+do $$
+begin
+  alter table public.alerts add constraint chk_alerts_extra_len check (extra is null or char_length(extra) <= 12000) not valid;
+exception when duplicate_object then null; end $$;
+do $$
+begin
+  alter table public.alerts add constraint chk_alerts_jujuy_coords check (
+    lat is null or lng is null or (lat between -24.6 and -23.8 and lng between -65.7 and -64.8)
+  ) not valid;
+exception when duplicate_object then null; end $$;
+
+do $$
+begin
+  alter table public.shifts add constraint chk_shifts_cadete_len check (char_length(trim(cadete_name)) between 1 and 80) not valid;
+exception when duplicate_object then null; end $$;
+do $$
+begin
+  alter table public.shifts add constraint chk_shifts_time_len check (char_length(trim(time_range)) between 3 and 40) not valid;
+exception when duplicate_object then null; end $$;
+do $$
+begin
+  alter table public.shifts add constraint chk_shifts_day_len check (char_length(day_id) <= 20) not valid;
+exception when duplicate_object then null; end $$;
+do $$
+begin
+  alter table public.shifts add constraint chk_shifts_zone_len check (char_length(zone) <= 60) not valid;
+exception when duplicate_object then null; end $$;
+do $$
+begin
+  alter table public.shifts add constraint chk_shifts_period_len check (char_length(period) <= 160) not valid;
+exception when duplicate_object then null; end $$;
+do $$
+begin
+  alter table public.shifts add constraint chk_shifts_detail_len check (char_length(detail) <= 1500) not valid;
+exception when duplicate_object then null; end $$;
+do $$
+begin
+  alter table public.shifts add constraint chk_shifts_avatar_len check (avatar_url is null or char_length(avatar_url) <= 220000) not valid;
+exception when duplicate_object then null; end $$;
+
+do $$
+begin
+  alter table public.directory_items add constraint chk_dir_title_len check (char_length(trim(title)) between 1 and 120) not valid;
+exception when duplicate_object then null; end $$;
+do $$
+begin
+  alter table public.directory_items add constraint chk_dir_subtitle_len check (subtitle is null or char_length(subtitle) <= 300) not valid;
+exception when duplicate_object then null; end $$;
+do $$
+begin
+  alter table public.directory_items add constraint chk_dir_price_len check (price is null or char_length(price) <= 30) not valid;
+exception when duplicate_object then null; end $$;
+do $$
+begin
+  alter table public.directory_items add constraint chk_dir_phone_len check (phone is null or char_length(phone) <= 32) not valid;
+exception when duplicate_object then null; end $$;
+do $$
+begin
+  alter table public.directory_items add constraint chk_dir_seller_len check (seller_name is null or char_length(seller_name) <= 80) not valid;
+exception when duplicate_object then null; end $$;
+do $$
+begin
+  alter table public.directory_items add constraint chk_dir_zone_len check (char_length(zone) <= 60) not valid;
+exception when duplicate_object then null; end $$;
+do $$
+begin
+  alter table public.directory_items add constraint chk_dir_image_safe check (
+    image_url is null
+    or (
+      char_length(image_url) <= 220000
+      and (
+        image_url like 'https://%'
+        or image_url like 'data:image/jpeg;base64,%'
+        or image_url like 'data:image/webp;base64,%'
+      )
+    )
+  ) not valid;
+exception when duplicate_object then null; end $$;
+
+do $$
+begin
+  alter table public.announcements add constraint chk_ann_title_len check (char_length(trim(title)) between 1 and 140) not valid;
+exception when duplicate_object then null; end $$;
+do $$
+begin
+  alter table public.announcements add constraint chk_ann_body_len check (char_length(trim(body)) between 1 and 1000) not valid;
+exception when duplicate_object then null; end $$;
+do $$
+begin
+  alter table public.announcements add constraint chk_ann_author_len check (char_length(author_name) <= 80) not valid;
+exception when duplicate_object then null; end $$;
+
+create index if not exists idx_alerts_created_at on public.alerts (created_at desc);
+create index if not exists idx_alerts_category_created_at on public.alerts (category, created_at desc);
+create index if not exists idx_shifts_day_created_at on public.shifts (day_id, created_at desc);
+create index if not exists idx_shifts_user_id on public.shifts (user_id);
+create index if not exists idx_directory_items_section_created on public.directory_items (section, created_at desc);
+create index if not exists idx_profiles_verification_status on public.profiles (verification_status);
+create index if not exists idx_announcements_created_at on public.announcements (created_at desc);
+create index if not exists idx_client_error_logs_created_at on public.client_error_logs (created_at desc);
+
+-- ============================================================================
+-- 11. LIMPIEZA DE REGISTROS EXPIRADOS (Contingencia / Mantenimiento)
+-- ============================================================================
+create or replace function public.cleanup_expired_records()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  del_alerts integer := 0;
+  del_shifts integer := 0;
+  del_announcements integer := 0;
+  del_logs integer := 0;
+begin
+  if not ((auth.uid() is null and session_user in ('postgres', 'supabase_admin')) or public.current_user_is_admin()) then
+    raise exception 'Solo administradores pueden ejecutar la limpieza.';
+  end if;
+
+  delete from public.alerts
+  where category in ('gruas', 'lluvia', 'sos')
+    and coalesce(badge, '') not in ('🚩 Reporte Feria', '📢 Aviso Admin')
+    and created_at < now() - interval '12 days';
+  get diagnostics del_alerts = row_count;
+
+  delete from public.shifts
+  where day_id ~ '^\d{4}-\d{2}-\d{2}$'
+    and day_id < to_char((now() at time zone 'America/Argentina/Jujuy')::date - 14, 'YYYY-MM-DD');
+  get diagnostics del_shifts = row_count;
+
+  delete from public.announcements
+  where expires_at is not null
+    and expires_at < now() - interval '7 days';
+  get diagnostics del_announcements = row_count;
+
+  delete from public.client_error_logs
+  where created_at < now() - interval '30 days';
+  get diagnostics del_logs = row_count;
+
+  return jsonb_build_object(
+    'deleted_alerts', del_alerts,
+    'deleted_shifts', del_shifts,
+    'deleted_announcements', del_announcements,
+    'deleted_logs', del_logs
+  );
+end;
+$$;
+
+grant execute on function public.cleanup_expired_records() to authenticated;

@@ -1,6 +1,38 @@
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 import { fetchRiderNews } from './api/noticias.js';
+
+const SUPABASE_URL_REGEX = /^https:\/\/[a-z0-9-]+\.supabase\.co$/i;
+
+function validateEnvPlugin(mode) {
+  return {
+    name: 'validate-comuna-env',
+    buildStart() {
+      const env = { ...loadEnv(mode, process.cwd(), 'VITE_'), ...process.env };
+      const url = (env.VITE_SUPABASE_URL || '').trim();
+      const key = (
+        env.VITE_SUPABASE_ANON_KEY ||
+        env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+        env.VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY ||
+        ''
+      ).trim();
+
+      if (url && (!SUPABASE_URL_REGEX.test(url) || url.includes('TU_PROYECTO'))) {
+        this.error(
+          `[Comuna Rider] VITE_SUPABASE_URL inválida ("${url}"). Debe tener formato https://<proyecto>.supabase.co`
+        );
+      }
+      if (key && key === 'tu_anon_key_aqui') {
+        this.error('[Comuna Rider] VITE_SUPABASE_ANON_KEY tiene el valor placeholder de ejemplo.');
+      }
+      if (!url || !key) {
+        console.warn(
+          '[Comuna Rider] Aviso de build: VITE_SUPABASE_URL o VITE_SUPABASE_ANON_KEY no definidas en el entorno de build.'
+        );
+      }
+    },
+  };
+}
 
 function localNoticiasApiPlugin() {
   return {
@@ -29,6 +61,6 @@ function localNoticiasApiPlugin() {
 }
 
 // https://vitejs.dev/config/
-export default defineConfig({
-  plugins: [react(), localNoticiasApiPlugin()],
-});
+export default defineConfig(({ mode }) => ({
+  plugins: [react(), validateEnvPlugin(mode), localNoticiasApiPlugin()],
+}));

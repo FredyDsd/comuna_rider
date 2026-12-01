@@ -32,9 +32,87 @@ const MAX_AGE_MS = 21 * 24 * 60 * 60 * 1000; // 21 días
 const MAX_CANDIDATES_PER_FEED = 8;
 const MAX_ENRICH_CANDIDATES = 12;
 const MAX_FINAL_ITEMS = 7;
+const MEMORY_CACHE_TTL_MS = 5 * 60 * 1000; // 5 min en instancia serverless
+
+let cachedNewsPayload = null;
+let cachedNewsAt = 0;
 
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+
+export function isSafePublicHttpUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '0.0.0.0' ||
+      host === '::1' ||
+      host === '[::1]' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal')
+    ) {
+      return false;
+    }
+    // Bloquea IPv4 privadas/loopback/link-local
+    const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (ipv4) {
+      const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+      if (
+        a === 10 ||
+        a === 127 ||
+        a === 0 ||
+        (a === 169 && b === 254) ||
+        (a === 192 && b === 168) ||
+        (a === 172 && b >= 16 && b <= 31)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readHtmlHeadBounded(response, maxBytes = 48000) {
+  const ctype = (response.headers?.get('content-type') || '').toLowerCase();
+  if (ctype && !ctype.includes('text/html') && !ctype.includes('application/xhtml')) {
+    return '';
+  }
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    return (await response.text()).slice(0, maxBytes);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  let total = 0;
+  let result = '';
+
+  try {
+    while (total < maxBytes) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) {
+        const remaining = maxBytes - total;
+        const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+        total += slice.byteLength;
+        result += decoder.decode(slice, { stream: true });
+        if (total >= maxBytes) {
+          await reader.cancel().catch(() => {});
+          break;
+        }
+      }
+    }
+    result += decoder.decode();
+  } catch {
+    // Devuelve lo leído hasta el momento
+  }
+
+  return result;
+}
 
 const ENTITY_MAP = {
   amp: '&',
@@ -336,7 +414,7 @@ async function enrichArticlePreview(item) {
   let image = '';
   let description = '';
 
-  if (realUrl && !realUrl.includes('news.google.com')) {
+  if (realUrl && !realUrl.includes('news.google.com') && isSafePublicHttpUrl(realUrl)) {
     try {
       const artRes = await fetchWithTimeout(
         realUrl,
@@ -351,9 +429,9 @@ async function enrichArticlePreview(item) {
         3800
       );
 
-      if (artRes.ok) {
-        // Leemos solo el head/primeros 45KB para ir muy rápido
-        const rawHtml = (await artRes.text()).slice(0, 45000);
+      if (artRes.ok && isSafePublicHttpUrl(artRes.url || realUrl)) {
+        // Leemos solo el head/primeros ~48KB del stream sin cargar HTML completo en RAM
+        const rawHtml = await readHtmlHeadBounded(artRes, 48000);
         const rawImg = extractMetaContent(rawHtml, [
           'og:image',
           'og:image:secure_url',
@@ -392,6 +470,10 @@ async function enrichArticlePreview(item) {
 }
 
 export async function fetchRiderNews() {
+  if (cachedNewsPayload && Date.now() - cachedNewsAt < MEMORY_CACHE_TTL_MS) {
+    return cachedNewsPayload;
+  }
+
   const results = await Promise.allSettled(
     NEWS_FEEDS.map(async (feed) => {
       const url = buildGoogleNewsRssUrl(feed.query);
@@ -494,12 +576,19 @@ export async function fetchRiderNews() {
 
   const cleanItems = finalItems.slice(0, MAX_FINAL_ITEMS).map(({ publishedMs, ...rest }) => rest);
 
-  return {
+  const payload = {
     items: cleanItems,
     feedsSucceeded,
     totalFeeds: NEWS_FEEDS.length,
     updatedAt: new Date().toISOString(),
   };
+
+  if (cleanItems.length > 0) {
+    cachedNewsPayload = payload;
+    cachedNewsAt = Date.now();
+  }
+
+  return payload;
 }
 
 export default async function handler(req, res) {
@@ -515,9 +604,16 @@ export default async function handler(req, res) {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.status(200).json(data);
   } catch (err) {
+    console.error(
+      JSON.stringify({
+        scope: 'api/noticias',
+        error: err?.message || 'Error desconocido',
+        ts: new Date().toISOString(),
+      })
+    );
     res.status(502).json({
       items: [],
-      error: err?.message || 'No se pudieron obtener las novedades en este momento.',
+      error: 'No se pudieron obtener las novedades en este momento.',
       updatedAt: new Date().toISOString(),
     });
   }
