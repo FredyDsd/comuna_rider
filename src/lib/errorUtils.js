@@ -23,6 +23,9 @@ export function toFriendlyErrorMessage(err, fallback = 'Ocurrió un error inespe
   if (lower.includes('password should be at least')) {
     return 'La contraseña debe tener al menos 6 caracteres.';
   }
+  if (lower.includes('database error saving new user')) {
+    return 'No se pudo completar el registro en la base de datos. Reintentá en un momento.';
+  }
   if (lower.includes('rate limit') || lower.includes('too many requests')) {
     return 'Demasiados intentos en poco tiempo. Esperá un momento e intentá de nuevo.';
   }

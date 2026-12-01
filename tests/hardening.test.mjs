@@ -74,13 +74,21 @@ test('api/noticias: isSafePublicHttpUrl bloquea localhost, IPs privadas y esquem
 });
 
 test('SQL schema y migración endurecen RLS, triggers anti-escalada e índices', () => {
+  for (const sqlPath of [
+    'supabase/schema.sql',
+    'supabase/migration_hardening.sql',
+    'supabase/hotfix_signup.sql',
+  ]) {
+    const sql = readRepoFile(sqlPath);
+    assert.match(sql, /create or replace function public\.enforce_profile_security\(\)/i);
+    assert.match(sql, /supabase_auth_admin/i);
+  }
   for (const sqlPath of ['supabase/schema.sql', 'supabase/migration_hardening.sql']) {
     const sql = readRepoFile(sqlPath);
     assert.match(sql, /create or replace function public\.current_user_is_admin\(\)/i);
     assert.match(sql, /create or replace function public\.current_user_is_super_admin\(\)/i);
     assert.match(sql, /create or replace function public\.current_user_is_cadete\(\)/i);
     assert.match(sql, /create or replace function public\.get_shift_contacts\(/i);
-    assert.match(sql, /create or replace function public\.enforce_profile_security\(\)/i);
     assert.match(sql, /create or replace function public\.enforce_alert_update_security\(\)/i);
     assert.match(sql, /create table if not exists public\.client_error_logs/i);
     assert.doesNotMatch(sql, /create policy "Perfiles visibles para todos"\s+on public\.profiles for select\s+using \(true\)/i);

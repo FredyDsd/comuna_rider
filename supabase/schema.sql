@@ -539,6 +539,7 @@ set search_path = public
 as $$
 declare
   is_founder boolean := lower(coalesce(new.email, '')) = 'mfdiony@gmail.com';
+  raw_whatsapp text := left(nullif(trim(coalesce(new.raw_user_meta_data->>'whatsapp', '')), ''), 32);
 begin
   insert into public.profiles (
     id,
@@ -546,6 +547,7 @@ begin
     full_name,
     role,
     verification_status,
+    whatsapp,
     vehicle,
     zone,
     score,
@@ -554,9 +556,15 @@ begin
   values (
     new.id,
     new.email,
-    left(coalesce(nullif(trim(new.raw_user_meta_data->>'full_name'), ''), split_part(coalesce(new.email, ''), '@', 1), 'Vecino Jujuy'), 80),
+    left(coalesce(
+      nullif(trim(new.raw_user_meta_data->>'full_name'), ''),
+      nullif(trim(new.raw_user_meta_data->>'name'), ''),
+      split_part(coalesce(new.email, ''), '@', 1),
+      'Vecino Jujuy'
+    ), 80),
     case when is_founder then 'admin' else 'ciudadano' end,
     case when is_founder then 'approved' else 'none' end,
+    raw_whatsapp,
     case when (new.raw_user_meta_data->>'vehicle') in ('Moto', 'Bici') then (new.raw_user_meta_data->>'vehicle') else 'Moto' end,
     left(coalesce(nullif(trim(new.raw_user_meta_data->>'zone'), ''), 'Centro'), 60),
     case when is_founder then 100 else 98 end,
@@ -583,8 +591,11 @@ declare
   actor_is_super boolean;
   target_is_founder boolean;
 begin
-  -- Permite mantenimiento directo desde SQL Editor / servicio postgres
-  if auth.uid() is null and session_user in ('postgres', 'supabase_admin') then
+  -- Permite mantenimiento desde SQL Editor y altas internas de Supabase Auth (supabase_auth_admin)
+  if auth.uid() is null and (
+    session_user in ('postgres', 'supabase_admin', 'supabase_auth_admin', 'service_role')
+    or current_setting('request.jwt.claim.role', true) = 'service_role'
+  ) then
     return new;
   end if;
 
