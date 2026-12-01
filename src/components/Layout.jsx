@@ -305,8 +305,8 @@ export default function Layout() {
         <main
           className={
             isMapRoute
-              ? 'relative flex-1 w-full pt-16 pb-16 overflow-hidden bg-surface'
-              : 'flex-1 w-full pt-16 pb-24 px-space-md bg-surface'
+              ? 'relative flex-1 w-full pt-[calc(4rem+env(safe-area-inset-top,0px))] pb-[calc(4rem+max(1rem,env(safe-area-inset-bottom,0px)))] overflow-hidden bg-surface'
+              : 'flex-1 w-full pt-[calc(4rem+env(safe-area-inset-top,0px))] pb-[calc(5.5rem+env(safe-area-inset-bottom,0px))] px-space-md bg-surface'
           }
         >
           <Outlet />

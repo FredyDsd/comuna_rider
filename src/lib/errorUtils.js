@@ -1,3 +1,5 @@
+import { supabase, isSupabaseConfigured } from './supabase.js';
+
 const MAX_SESSION_LOGS = 8;
 let sessionLogCount = 0;
 
@@ -74,7 +76,6 @@ export async function logClientError({ scope = 'app', error, route = '', userId 
   sessionLogCount += 1;
 
   try {
-    const { supabase, isSupabaseConfigured } = await import('./supabase');
     if (!isSupabaseConfigured) return;
 
     const rawMsg = String(error?.message || error || 'Error desconocido').slice(0, 480);

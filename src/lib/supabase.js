@@ -4,13 +4,14 @@ const DEFAULT_SUPABASE_URL = 'https://rxxuekukdkqbdjhvrjla.supabase.co';
 const DEFAULT_SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_d34vuzXTeauLD_ceCC8GOw_9QMYQjxS';
 const SUPABASE_URL_REGEX = /^https:\/\/[a-z0-9-]+\.supabase\.co$/i;
 
-const isProd = Boolean(import.meta.env.PROD);
+const metaEnv = import.meta.env || {};
+const isProd = Boolean(metaEnv.PROD);
 
-const envUrl = (import.meta.env.VITE_SUPABASE_URL || '').trim();
+const envUrl = (metaEnv.VITE_SUPABASE_URL || '').trim();
 const envKey = (
-  import.meta.env.VITE_SUPABASE_ANON_KEY ||
-  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
-  import.meta.env.VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY ||
+  metaEnv.VITE_SUPABASE_ANON_KEY ||
+  metaEnv.VITE_SUPABASE_PUBLISHABLE_KEY ||
+  metaEnv.VITE_SUPABASE_PUBLISHABLE_DEFAULT_KEY ||
   ''
 ).trim();
 

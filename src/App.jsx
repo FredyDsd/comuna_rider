@@ -1,12 +1,24 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import Layout from './components/Layout';
-import MapaPage from './pages/MapaPage';
-import TurnosPage from './pages/TurnosPage';
-import NoticiasPage from './pages/NoticiasPage';
-import DirectorioPage from './pages/DirectorioPage';
-import PerfilPage from './pages/PerfilPage';
+
+const MapaPage = lazy(() => import('./pages/MapaPage'));
+const TurnosPage = lazy(() => import('./pages/TurnosPage'));
+const NoticiasPage = lazy(() => import('./pages/NoticiasPage'));
+const DirectorioPage = lazy(() => import('./pages/DirectorioPage'));
+const PerfilPage = lazy(() => import('./pages/PerfilPage'));
+
+function RouteLoader() {
+  return (
+    <div className="flex flex-col items-center justify-center py-20 gap-2 text-secondary">
+      <span className="material-symbols-outlined text-3xl text-primary animate-spin">
+        progress_activity
+      </span>
+      <span className="font-body-sm text-body-sm font-semibold">Cargando pantalla...</span>
+    </div>
+  );
+}
 
 function CadeteOnlyRoute({ children }) {
   const { canUseCadeteTools, loading } = useAuth();
@@ -30,49 +42,51 @@ export default function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
-        <Routes>
-          <Route path="/" element={<Layout />}>
-            <Route index element={<MapaPage />} />
-            <Route path="mapa" element={<Navigate to="/" replace />} />
-            <Route
-              path="turnos"
-              element={
-                <CadeteOnlyRoute>
-                  <TurnosPage />
-                </CadeteOnlyRoute>
-              }
-            />
-            <Route
-              path="novedades"
-              element={
-                <CadeteOnlyRoute>
-                  <NoticiasPage />
-                </CadeteOnlyRoute>
-              }
-            />
-            <Route path="noticias" element={<Navigate to="/novedades" replace />} />
-            <Route path="calculadora" element={<Navigate to="/novedades" replace />} />
-            <Route
-              path="directorio"
-              element={
-                <CadeteOnlyRoute>
-                  <DirectorioPage />
-                </CadeteOnlyRoute>
-              }
-            />
-            <Route path="perfil" element={<PerfilPage mode="perfil" />} />
-            <Route
-              path="moderador"
-              element={
-                <AdminOnlyRoute>
-                  <PerfilPage mode="moderador" />
-                </AdminOnlyRoute>
-              }
-            />
-            {/* Fallback */}
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Route>
-        </Routes>
+        <Suspense fallback={<RouteLoader />}>
+          <Routes>
+            <Route path="/" element={<Layout />}>
+              <Route index element={<MapaPage />} />
+              <Route path="mapa" element={<Navigate to="/" replace />} />
+              <Route
+                path="turnos"
+                element={
+                  <CadeteOnlyRoute>
+                    <TurnosPage />
+                  </CadeteOnlyRoute>
+                }
+              />
+              <Route
+                path="novedades"
+                element={
+                  <CadeteOnlyRoute>
+                    <NoticiasPage />
+                  </CadeteOnlyRoute>
+                }
+              />
+              <Route path="noticias" element={<Navigate to="/novedades" replace />} />
+              <Route path="calculadora" element={<Navigate to="/novedades" replace />} />
+              <Route
+                path="directorio"
+                element={
+                  <CadeteOnlyRoute>
+                    <DirectorioPage />
+                  </CadeteOnlyRoute>
+                }
+              />
+              <Route path="perfil" element={<PerfilPage mode="perfil" />} />
+              <Route
+                path="moderador"
+                element={
+                  <AdminOnlyRoute>
+                    <PerfilPage mode="moderador" />
+                  </AdminOnlyRoute>
+                }
+              />
+              {/* Fallback */}
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Route>
+          </Routes>
+        </Suspense>
       </BrowserRouter>
     </AuthProvider>
   );

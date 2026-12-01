@@ -1818,7 +1818,7 @@ export default function MapaPage() {
   return (
     <div
       ref={containerRef}
-      className="relative w-full h-[calc(100dvh-8rem)] overflow-hidden bg-surface select-none"
+      className="relative w-full h-[calc(100vh-9rem)] h-[calc(100dvh-8rem-env(safe-area-inset-top,0px)-env(safe-area-inset-bottom,0px))] overflow-hidden bg-surface select-none"
     >
       {/* 1. MAPA INTERACTIVO AL FONDO (Solo muestra los pines de la capa elegida) */}
       <div className="absolute inset-0 z-10">

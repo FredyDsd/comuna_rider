@@ -1,13 +1,32 @@
-import { StrictMode } from 'react'
-import { createRoot } from 'react-dom/client'
-import './index.css'
-import App from './App.jsx'
+import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import './index.css';
+import App from './App.jsx';
+import ErrorBoundary from './components/ErrorBoundary.jsx';
+
+// Si un nuevo deploy en Vercel invalida un chunk JS previo, recarga limpiamente una sola vez
+if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', () => {
+    const markerKey = 'comuna_rider_chunk_reload_at';
+    try {
+      const lastReload = Number(sessionStorage.getItem(markerKey) || 0);
+      if (Date.now() - lastReload > 15000) {
+        sessionStorage.setItem(markerKey, String(Date.now()));
+        window.location.reload();
+      }
+    } catch {
+      window.location.reload();
+    }
+  });
+}
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>
-    <App />
-  </StrictMode>,
-)
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
+  </StrictMode>
+);
 
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
   window.addEventListener('load', () => {

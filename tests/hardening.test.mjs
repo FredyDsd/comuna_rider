@@ -167,3 +167,34 @@ test('Frontend endurecido: sin alert() nativos, sin teléfono ficticio fallback 
   assert.doesNotMatch(navSrc, /badge:\s*'3'/);
 });
 
+test('PWA, iOS, ErrorBoundary y code-splitting configurados correctamente', () => {
+  for (const iconPath of [
+    'public/apple-touch-icon.png',
+    'public/icon-192.png',
+    'public/icon-512.png',
+  ]) {
+    const buf = fs.readFileSync(path.join(ROOT_DIR, iconPath));
+    assert.deepEqual([...buf.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47], `${iconPath} no es PNG válido`);
+  }
+
+  const sw = readRepoFile('public/sw.js');
+  assert.match(sw, /comuna-rider-jujuy-v2/);
+  assert.match(sw, /startsWith\('\/api\/'\)/);
+  assert.match(sw, /response\.ok/);
+
+  const vercel = JSON.parse(readRepoFile('vercel.json'));
+  assert.ok(Array.isArray(vercel.headers) && vercel.headers.length >= 2);
+  assert.match(vercel.rewrites[0].source, /api\/\|assets/);
+
+  const html = readRepoFile('index.html');
+  assert.match(html, /apple-touch-icon\.png/);
+
+  const app = readRepoFile('src/App.jsx');
+  assert.match(app, /lazy\(\(\)\s*=>\s*import\('\.\/pages\/MapaPage'\)\)/);
+
+  const main = readRepoFile('src/main.jsx');
+  assert.match(main, /ErrorBoundary/);
+  assert.match(main, /vite:preloadError/);
+});
+
+
