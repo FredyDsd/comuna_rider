@@ -45,3 +45,8 @@
   - La pestaña `"Moderador"` abre `/moderador` únicamente con el Panel de Control limpio.
   - Un **Admin Común** puede aprobar/rechazar solicitudes, banear Nivel 1–3 y borrar alertas, pero **no** ve la opción `Administrador` en el selector ni puede editar/banear a otro Admin o al Super Admin.
   - Solo el **Super Admin** puede asignar el rol `Administrador` o degradar/banear a un Administrador común.
+
+## Pruebas de Endurecimiento Pre-Lanzamiento (Fase 8)
+- **Suite Automatizada (`npm test`):** 9 pruebas en `tests/hardening.test.mjs` cubriendo RSS/anti-SSRF de `/api/noticias`, invariantes RLS/triggers en SQL, preservación de dirección SOS (`buildUpdatedSosExtra`), traducción/timeout (`errorUtils`), limpieza de `alert()`/teléfonos ficticios y configuración PWA/ErrorBoundary/code-splitting.
+- **Compilación y Chunks (`npm run build`):** Genera chunks separados (`index`, `vendor-react`, `vendor-supabase` y vistas `lazy`) sin advertencias de chunks `> 500 kB`.
+- **Seguridad en BD:** Un usuario Nivel 1/2 no puede auto-promoverse en `profiles` ni emitir falsos SOS; un visitante anónimo no puede consultar `profiles`, `shifts` ni `directory_items`.

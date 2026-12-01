@@ -22,14 +22,17 @@ comuna_rider/
 ├── src/
 │   ├── components/
 │   │   ├── BottomNav.jsx    # Barra inferior fija (Mapa, Turnos, Novedades, Feria)
+│   │   ├── ErrorBoundary.jsx # Pantalla de recuperación ante fallos de renderizado
 │   │   ├── Header.jsx       # Cabecera superior con acceso a Perfil y estado online
 │   │   ├── JujuyMap.jsx     # Mapa Leaflet interactivo centrado en Jujuy
 │   │   └── Layout.jsx       # Shell móvil + botón global SOS circular y arrastrable
 │   ├── context/
 │   │   └── AuthContext.jsx  # Sesión Supabase Auth, roles, compresión de avatar 360x360
 │   ├── lib/
+│   │   ├── errorUtils.js    # Traducción de errores, fetchWithTimeout y client_error_logs
 │   │   ├── sosUtils.js      # Utilidades SOS: parseo/vigencia, IDs vistos y WhatsApp
-│   │   └── supabase.js      # Cliente Supabase (.env o configuración en runtime)
+│   │   ├── supabase.js      # Cliente Supabase (.env; sin override localStorage en PROD)
+│   │   └── useModalBackHandler.js # Cierre limpio de modales con botón Atrás móvil
 │   ├── pages/
 │   │   ├── MapaPage.jsx         # Mapa full-screen + bottom sheet + alertas 12h
 │   │   ├── TurnosPage.jsx       # Tablón de turnos con tira móvil y regla del miércoles
@@ -40,7 +43,11 @@ comuna_rider/
 │   ├── index.css
 │   └── main.jsx
 ├── supabase/
-│   └── schema.sql           # Tablas profiles, alerts, shifts, directory_items, announcements y RLS
+│   ├── schema.sql               # Esquema canónico endurecido (RLS, triggers, índices)
+│   ├── migration_hardening.sql  # Migración incremental segura para BD existente
+│   └── rollback_hardening.sql   # Reversión de emergencia de triggers/políticas
+├── tests/
+│   └── hardening.test.mjs   # Suite de pruebas automatizadas (node:test)
 ├── proyecto/                # Documentación viva del proyecto
 ├── index.html
 ├── vite.config.js
@@ -66,6 +73,6 @@ VITE_SUPABASE_ANON_KEY=tu_anon_key_aqui
 ```
 
 ## Reglas Operativas Clave
-- Los visitantes no logueados solo leen el mapa y el catálogo de Feria, no escriben en la base de datos.
-- Cada escritura en `alerts`, `shifts` y `directory_items` requiere autenticación en Supabase y queda trazada con `user_id`.
+- Los visitantes no logueados solo leen capas públicas del mapa (`gruas`, `lluvia`, `gomeria`), sin acceder a PII (`profiles`), `Turnos`, `Novedades`, `Feria` ni `SOS`.
+- Cada escritura en `alerts`, `shifts`, `directory_items` y `announcements` requiere autenticación en Supabase, queda trazada con `user_id` y está validada por RLS y triggers en PostgreSQL.
 - Toda regla vigente de negocio y UX se consulta en `proyecto/DESICIONES.md`.

@@ -70,3 +70,11 @@
 - **Jerarquía Super Admin vs Admin + Separación Perfil / Moderador (`AuthContext.jsx`, `PerfilPage.jsx`, `App.jsx`, `BottomNav.jsx`, `Header.jsx`):**
   - El **Super Admin** (`mfdiony@gmail.com` / `score = 100`) es el único que puede nombrar o degradar Administradores comunes; los Admins comunes solo realizan control operativo sin poder nombrar ni modificar otros Admins.
   - La foto de perfil abre `/perfil` únicamente con datos personales, mientras la pestaña **Moderador** abre `/moderador` con el panel de control limpio; se eliminaron el simulador de roles y las tarjetas explicativas innecesarias.
+
+---
+
+### ✅ Fase 8 - Endurecimiento Pre-Lanzamiento (Hardening) (COMPLETADA)
+- **Seguridad BD (`supabase/schema.sql`, `migration_hardening.sql`, `rollback_hardening.sql`):** Funciones `SECURITY DEFINER` anti-recursión, protección de columnas sensibles (`role`, `score`, `is_banned`, `alerts`) mediante triggers, eliminación de lectura anónima de `profiles`/`shifts`/`directory_items`/`SOS`, RPC `get_shift_contacts`, constraints `NOT VALID`, índices y `cleanup_expired_records()`.
+- **API y Entorno (`api/noticias.js`, `src/lib/supabase.js`, `vite.config.js`):** Validación anti-SSRF (`isSafePublicHttpUrl`), lectura acotada de HTML (`48 KB`), caché en memoria de 5 min, bloqueo de override `localStorage` en producción y validación de `.env` en build.
+- **Resiliencia, Datos Reales y Validación:** Eliminación de `seeds` y teléfonos ficticios cuando Supabase está configurado, queries paginadas/filtradas, lectura fresca antes de actualizar JSON `extra`, preservación de `address` en `buildUpdatedSosExtra`, timeouts con `AbortController`, bloqueo de doble clic, mensajes en español (`toFriendlyErrorMessage`) y cierre de modales con botón Atrás (`useModalBackHandler`).
+- **PWA, iOS y Rendimiento:** Íconos PNG `180x180`, `192x192`, `512x512`, `sw.js` v2 con fallback SPA sin cachear `/api/` ni errores, headers defensivos en `vercel.json`, `font-size: 16px` en móvil para evitar zoom en iOS, safe-areas en `Layout.jsx`/`MapaPage.jsx`, `ErrorBoundary`, code-splitting con `React.lazy()` + Rolldown chunks (`< 260 KB`) y tabla `client_error_logs` + suite `tests/hardening.test.mjs`.

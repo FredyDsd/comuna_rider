@@ -40,3 +40,8 @@
   - **Admin Común (`role = 'admin'`, `score != 100`):** Controla y modera solicitudes, alertas, avisos oficiales y reportes de Feria, pero **no puede nombrar más administradores ni modificar/banear a otros Admins ni al Super Admin**.
   - **Separación de pantallas:** Al presionar la foto de perfil en `Header.jsx` se abre `/perfil` (únicamente datos personales y foto del usuario); la pestaña **"Moderador"** en `BottomNav.jsx` abre `/moderador` (únicamente el panel de control limpio).
   - **UI Limpia:** Se eliminó el simulador de roles, la tabla de jerarquía de roles y los textos explicativos extensos en `/perfil`.
+- **Regla 13 (Seguridad de Servidor, Modo Producción sin Datos Ficticios y Monitoreo):**
+  - Toda regla crítica (protección de `role`, `score`, `is_banned`, jerarquía Super Admin, lectura restringida de `profiles`/`shifts`/`directory_items`/`alerts` y actualización acotada de `alerts`) se aplica en **Supabase mediante RLS + funciones `SECURITY DEFINER` + triggers** (`supabase/schema.sql` y `supabase/migration_hardening.sql`), nunca solo en el cliente.
+  - Cuando Supabase está configurado, no se inyectan datos semilla ficticios (`seeds`) ni teléfonos placeholder en Mapa, Turnos ni Feria.
+  - En producción (`import.meta.env.PROD`), `src/lib/supabase.js` ignora configuraciones de `localStorage` y `/api/noticias` aplica validación anti-SSRF, lectura acotada del HTML y caché en memoria.
+  - Errores críticos de UI/API se capturan con `ErrorBoundary` y `src/lib/errorUtils.js` registrando eventos acotados en `public.client_error_logs`.

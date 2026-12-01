@@ -17,7 +17,8 @@
 
 ## 2. Shell Móvil & Layout (`src/components/Layout.jsx`)
 - Ancho contenedor principal: `max-w-md mx-auto` simulando pantalla nativa de smartphone, con vista full-screen dedicada para el mapa en `/`.
-- Altura y Safe Areas: adaptado para PWA con `pt-safe` en Header y `pb-safe` en BottomNav.
+- Altura y Safe Areas: adaptado para PWA iOS/Android con `pt-safe` en Header, `pb-safe` en BottomNav, compensación dinámica de `env(safe-area-inset-top)` / `env(safe-area-inset-bottom)` en `<main>` y `font-size: 16px` móvil en inputs para evitar auto-zoom en Safari.
+- Resiliencia y Rendimiento: `ErrorBoundary` global (`src/components/ErrorBoundary.jsx`), manejo de chunks tras nuevos deploys (`vite:preloadError`), cierre de modales con botón Atrás (`useModalBackHandler`) y code-splitting por ruta (`React.lazy()` + chunks separados de React/Supabase).
 - Interacciones táctiles de 1-tap: botones de altura mínima `44px` - `48px`.
 - **Botón SOS Global Arrastrable:**
   - Circular, rojo de alta visibilidad, con la palabra `SOS` centrada.
