@@ -7,6 +7,8 @@ import {
   hasCustomProfilePhoto,
   compressAvatarFile,
 } from '../context/AuthContext';
+import { toFriendlyErrorMessage, logClientError } from '../lib/errorUtils';
+import { useModalBackHandler } from '../lib/useModalBackHandler';
 
 const INITIAL_FERIA = [
   {
@@ -117,10 +119,13 @@ export default function DirectorioPage() {
   const [savingItem, setSavingItem] = useState(false);
 
   const [toastMessage, setToastMessage] = useState(null);
-  const [marketplaceItems, setMarketplaceItems] = useState(INITIAL_FERIA);
+  const [marketplaceItems, setMarketplaceItems] = useState(() =>
+    isSupabaseConfigured ? [] : INITIAL_FERIA
+  );
   const [pendingPhotoRequests, setPendingPhotoRequests] = useState([]);
   const [loadingRequests, setLoadingRequests] = useState(false);
   const [expandedPhotoUser, setExpandedPhotoUser] = useState(null);
+  const [busyActionId, setBusyActionId] = useState(null);
 
   // Aviso de responsabilidad previo a WhatsApp y reportes comunitarios
   const [whatsAppConfirmData, setWhatsAppConfirmData] = useState(null);
@@ -129,6 +134,11 @@ export default function DirectorioPage() {
   const [sendingReport, setSendingReport] = useState(false);
   const [feriaReports, setFeriaReports] = useState([]);
   const [loadingReports, setLoadingReports] = useState(false);
+
+  useModalBackHandler(Boolean(expandedPhotoUser), () => setExpandedPhotoUser(null));
+  useModalBackHandler(isPublishModalOpen, () => !savingItem && setIsPublishModalOpen(false));
+  useModalBackHandler(Boolean(whatsAppConfirmData), () => setWhatsAppConfirmData(null));
+  useModalBackHandler(Boolean(reportingItem), () => !sendingReport && setReportingItem(null));
 
   const hasCustomPhoto = hasCustomProfilePhoto(profile);
 
@@ -151,31 +161,28 @@ export default function DirectorioPage() {
       const { data, error } = await supabase
         .from('directory_items')
         .select('*')
-        .order('created_at', { ascending: false });
+        .eq('section', 'feria')
+        .order('created_at', { ascending: false })
+        .limit(120);
 
       if (!error && data) {
-        const dbFeria = data
-          .filter((d) => d.section === 'feria' || d.category === 'feria')
-          .map((d) => ({
-            id: d.id,
-            user_id: d.user_id,
-            title: d.title,
-            subtitle: d.subtitle || 'Publicado por Mulita Emprendedora',
-            price: d.price || '$20.000',
-            badge: d.badge || 'Vendedor Confiable',
-            subCategory: PRODUCT_IMAGES[d.icon] ? d.icon : 'mochila',
-            seller: d.seller_name || 'Rider Emprendedor',
-            zone: d.zone || 'Centro',
-            phone: d.phone || '5493884123456',
-            verifiedSeller: d.seller_verified ?? true,
-            image: d.image_url || PRODUCT_IMAGES[d.icon] || PRODUCT_IMAGES.mochila,
-            isFromDb: true,
-          }));
+        const dbFeria = data.map((d) => ({
+          id: d.id,
+          user_id: d.user_id,
+          title: d.title,
+          subtitle: d.subtitle || 'Publicado por Mulita Emprendedora',
+          price: d.price || '$20.000',
+          badge: d.badge || 'Feria Rider',
+          subCategory: PRODUCT_IMAGES[d.icon] ? d.icon : 'mochila',
+          seller: d.seller_name || 'Rider Emprendedor',
+          zone: d.zone || 'Centro',
+          phone: d.phone || '',
+          verifiedSeller: d.seller_verified ?? true,
+          image: d.image_url || PRODUCT_IMAGES[d.icon] || PRODUCT_IMAGES.mochila,
+          isFromDb: true,
+        }));
 
-        setMarketplaceItems((prev) => {
-          const remainingSeeds = prev.filter((s) => s.id.toString().startsWith('seed-'));
-          return [...dbFeria, ...remainingSeeds];
-        });
+        setMarketplaceItems(dbFeria);
       }
     } catch (err) {
       console.warn('Error cargando Mulitas Emprendedoras desde Supabase:', err);
@@ -191,9 +198,14 @@ export default function DirectorioPage() {
     try {
       const { data, error } = await supabase
         .from('profiles')
-        .select('*')
+        .select('id, email, full_name, whatsapp, role, verification_status, verification_requested_at, avatar_url, created_at')
+        .neq('role', 'admin')
+        .or(
+          'verification_status.eq.pending,and(avatar_url.not.is.null,verification_status.neq.rejected,role.neq.cadete_emprendedor)'
+        )
         .order('verification_requested_at', { ascending: false, nullsFirst: false })
-        .order('created_at', { ascending: false });
+        .order('created_at', { ascending: false })
+        .limit(60);
 
       if (!error && data) {
         const pending = data.filter(
@@ -224,7 +236,8 @@ export default function DirectorioPage() {
         .from('alerts')
         .select('*')
         .eq('badge', '🚩 Reporte Feria')
-        .order('created_at', { ascending: false });
+        .order('created_at', { ascending: false })
+        .limit(50);
 
       if (!error && data) {
         const mapped = data.map((row) => {
@@ -277,7 +290,8 @@ export default function DirectorioPage() {
   }, [fetchFeriaItems, fetchPendingPhotoRequests, fetchFeriaReports, isAdmin]);
 
   const handleAdminPhotoDecision = async (reqUser, approve) => {
-    if (!isAdmin || !isSupabaseConfigured) return;
+    if (!isAdmin || !isSupabaseConfigured || busyActionId === reqUser.id) return;
+    setBusyActionId(reqUser.id);
     try {
       const preservedRole =
         reqUser.role === 'cadete_emprendedor' ? 'cadete_verificado' : reqUser.role || 'ciudadano';
@@ -306,7 +320,10 @@ export default function DirectorioPage() {
           : `❌ Foto de ${reqUser.full_name || reqUser.email} rechazada. Se restauró la foto por defecto.`
       );
     } catch (err) {
-      alert(`No se pudo procesar la solicitud: ${err.message}`);
+      logClientError({ scope: 'feria.photo_decision', error: err, route: '/directorio', userId: user?.id });
+      showToast(toFriendlyErrorMessage(err, 'No se pudo procesar la solicitud.'));
+    } finally {
+      setBusyActionId(null);
     }
   };
 
@@ -348,8 +365,8 @@ export default function DirectorioPage() {
     try {
       const compressed = await compressAvatarFile(file, 360, 0.8);
       setCustomProductImage(compressed);
-    } catch {
-      alert('No se pudo procesar la foto del producto.');
+    } catch (err) {
+      showToast(toFriendlyErrorMessage(err, 'No se pudo procesar la foto del producto.'));
     }
   };
 
@@ -359,27 +376,37 @@ export default function DirectorioPage() {
       redirectToPerfilPhoto();
       return;
     }
-    if (!itemTitle.trim()) {
-      alert('Ingresá el título del producto o emprendimiento.');
+    const cleanTitle = itemTitle.trim().slice(0, 100);
+    if (cleanTitle.length < 3) {
+      showToast('Ingresá un título de al menos 3 caracteres.');
+      return;
+    }
+    const rawPrice = itemPrice.trim();
+    if (!/\d/.test(rawPrice)) {
+      showToast('Ingresá un precio válido en pesos (ej: $25.000).');
+      return;
+    }
+    const rawPhone = (itemPhone || profile?.whatsapp || '').trim();
+    const phoneDigits = rawPhone.replace(/\D/g, '');
+    if (phoneDigits.length < 8) {
+      showToast('Ingresá un número de WhatsApp válido para que te contacten.');
       return;
     }
 
     setSavingItem(true);
-    const sellerName = profile?.full_name || user.email?.split('@')[0] || 'Rider Emprendedor';
-    const formattedPrice = itemPrice.trim().startsWith('$')
-      ? itemPrice.trim()
-      : `$${itemPrice.trim() || '25.000'}`;
+    const sellerName = (profile?.full_name || user.email?.split('@')[0] || 'Rider Emprendedor').slice(0, 75);
+    const formattedPrice = (rawPrice.startsWith('$') ? rawPrice : `$${rawPrice}`).slice(0, 26);
 
     const newRow = {
       user_id: user.id,
       section: 'feria',
       category: 'feria',
-      title: itemTitle.trim(),
-      subtitle: itemSubtitle.trim() || 'Entrega en mano en Jujuy',
-      badge: 'Vendedor Confiable',
+      title: cleanTitle,
+      subtitle: (itemSubtitle.trim() || 'Entrega en mano en Jujuy').slice(0, 240),
+      badge: 'Feria Rider',
       zone: `Zona ${itemZone}`,
       price: formattedPrice,
-      phone: itemPhone.trim() || profile?.whatsapp || '5493884123456',
+      phone: rawPhone.slice(0, 28),
       seller_name: sellerName,
       seller_verified: true,
       image_url: customProductImage || PRODUCT_IMAGES[itemSubCategory] || PRODUCT_IMAGES.mochila,
@@ -437,14 +464,16 @@ export default function DirectorioPage() {
       setIsPublishModalOpen(false);
       showToast('¡Aviso publicado en Mulitas Emprendedoras!');
     } catch (err) {
-      alert(`Error al publicar en Supabase: ${err.message}`);
+      logClientError({ scope: 'feria.publish_item', error: err, route: '/directorio', userId: user?.id });
+      showToast(toFriendlyErrorMessage(err, 'No se pudo publicar el aviso en Feria.'));
     } finally {
       setSavingItem(false);
     }
   };
 
   const handleDeleteFeriaItem = async (item) => {
-    if (!user || (!isAdmin && item.user_id !== user.id)) return;
+    if (!user || (!isAdmin && item.user_id !== user.id) || busyActionId === item.id) return;
+    setBusyActionId(item.id);
     try {
       if (item.isFromDb && isSupabaseConfigured) {
         const { error } = await supabase.from('directory_items').delete().eq('id', item.id);
@@ -453,13 +482,21 @@ export default function DirectorioPage() {
       setMarketplaceItems((prev) => prev.filter((i) => i.id !== item.id));
       showToast('Publicación eliminada de Mulitas Emprendedoras');
     } catch (err) {
-      alert(`No se pudo borrar la publicación: ${err.message}`);
+      logClientError({ scope: 'feria.delete_item', error: err, route: '/directorio', userId: user?.id });
+      showToast(toFriendlyErrorMessage(err, 'No se pudo borrar la publicación.'));
+    } finally {
+      setBusyActionId(null);
     }
   };
 
   const handleOpenWhatsApp = (phone, text, item = null) => {
+    const cleanPhone = (phone || '').replace(/\D/g, '');
+    if (cleanPhone.length < 8) {
+      showToast('Esta publicación no tiene un WhatsApp válido cargado.');
+      return;
+    }
     setWhatsAppConfirmData({
-      phone,
+      phone: cleanPhone,
       text,
       seller: item?.seller || 'el vendedor',
       title: item?.title || 'esta publicación',
@@ -469,8 +506,12 @@ export default function DirectorioPage() {
   const handleProceedToWhatsApp = () => {
     if (!whatsAppConfirmData) return;
     const { phone, text } = whatsAppConfirmData;
-    const cleanPhone = (phone || '5493884123456').replace(/\D/g, '');
+    const cleanPhone = (phone || '').replace(/\D/g, '');
     setWhatsAppConfirmData(null);
+    if (cleanPhone.length < 8) {
+      showToast('No hay un WhatsApp válido para abrir.');
+      return;
+    }
     showToast('Abriendo chat de WhatsApp...');
     window.open(
       `https://wa.me/${cleanPhone}?text=${encodeURIComponent(text)}`,
@@ -495,16 +536,16 @@ export default function DirectorioPage() {
   };
 
   const handleSubmitReport = async () => {
-    if (!user || !reportingItem) return;
-    const cleanReason = reportReason.trim();
+    if (!user || !reportingItem || sendingReport) return;
+    const cleanReason = reportReason.trim().slice(0, 400);
     if (cleanReason.length < 4) {
-      alert('Escribí brevemente el motivo del reporte para que el Administrador pueda revisarlo.');
+      showToast('Escribí brevemente el motivo del reporte (mín. 4 caracteres).');
       return;
     }
     setSendingReport(true);
     try {
       const reporterName =
-        profile?.full_name || user.email?.split('@')[0] || 'Rider Jujuy';
+        (profile?.full_name || user.email?.split('@')[0] || 'Rider Jujuy').slice(0, 75);
       const reportPayload = {
         user_id: user.id,
         author_name: reporterName,
@@ -512,9 +553,9 @@ export default function DirectorioPage() {
         type: 'security',
         category: 'cuponeros',
         badge: '🚩 Reporte Feria',
-        title: `Reporte: ${reportingItem.title}`,
+        title: `Reporte: ${reportingItem.title}`.slice(0, 150),
         description: cleanReason,
-        zone: reportingItem.zone || 'Centro',
+        zone: (reportingItem.zone || 'Centro').slice(0, 60),
         extra: JSON.stringify({
           subType: 'feria_report',
           itemId: reportingItem.id,
@@ -548,14 +589,16 @@ export default function DirectorioPage() {
       setReportReason('');
       showToast('🚩 Reporte enviado al Administrador para revisión.');
     } catch (err) {
-      alert(`No se pudo enviar el reporte: ${err.message}`);
+      logClientError({ scope: 'feria.submit_report', error: err, route: '/directorio', userId: user?.id });
+      showToast(toFriendlyErrorMessage(err, 'No se pudo enviar el reporte.'));
     } finally {
       setSendingReport(false);
     }
   };
 
   const handleAdminResolveReport = async (report, deletePublication) => {
-    if (!isAdmin) return;
+    if (!isAdmin || busyActionId === report.id) return;
+    setBusyActionId(report.id);
     try {
       if (deletePublication && report.itemId) {
         if (
@@ -584,7 +627,10 @@ export default function DirectorioPage() {
           : '✅ Reporte descartado.'
       );
     } catch (err) {
-      alert(`No se pudo resolver el reporte: ${err.message}`);
+      logClientError({ scope: 'feria.resolve_report', error: err, route: '/directorio', userId: user?.id });
+      showToast(toFriendlyErrorMessage(err, 'No se pudo resolver el reporte.'));
+    } finally {
+      setBusyActionId(null);
     }
   };
 
@@ -635,6 +681,7 @@ export default function DirectorioPage() {
         </span>
         <input
           id="feria-search"
+          maxLength={80}
           className="w-full bg-transparent font-body-md text-body-md text-on-surface placeholder:text-secondary focus:outline-none"
           placeholder="Buscar mochilas, cascos, repuestos, comida..."
           type="text"
@@ -771,16 +818,18 @@ export default function DirectorioPage() {
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
+                      disabled={busyActionId === reqUser.id}
                       onClick={() => handleAdminPhotoDecision(reqUser, true)}
-                      className="h-9 rounded-lg bg-tertiary-container text-on-tertiary-container font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 active:scale-95"
+                      className="h-9 rounded-lg bg-tertiary-container text-on-tertiary-container font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 active:scale-95 disabled:opacity-50"
                     >
                       <span className="material-symbols-outlined text-sm">check_circle</span>
                       Aprobar Foto y Habilitar (N3)
                     </button>
                     <button
                       type="button"
+                      disabled={busyActionId === reqUser.id}
                       onClick={() => handleAdminPhotoDecision(reqUser, false)}
-                      className="h-9 rounded-lg bg-error-container text-on-error-container font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 active:scale-95"
+                      className="h-9 rounded-lg bg-error-container text-on-error-container font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 active:scale-95 disabled:opacity-50"
                     >
                       <span className="material-symbols-outlined text-sm">close</span>
                       Rechazar Foto
@@ -843,16 +892,18 @@ export default function DirectorioPage() {
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
+                    disabled={busyActionId === rep.id}
                     onClick={() => handleAdminResolveReport(rep, true)}
-                    className="h-9 rounded-lg bg-error text-on-error font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 active:scale-95"
+                    className="h-9 rounded-lg bg-error text-on-error font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 active:scale-95 disabled:opacity-50"
                   >
                     <span className="material-symbols-outlined text-sm">delete</span>
                     Borrar Publicación
                   </button>
                   <button
                     type="button"
+                    disabled={busyActionId === rep.id}
                     onClick={() => handleAdminResolveReport(rep, false)}
-                    className="h-9 rounded-lg bg-surface-container text-on-surface font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 active:scale-95"
+                    className="h-9 rounded-lg bg-surface-container text-on-surface font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 active:scale-95 disabled:opacity-50"
                   >
                     <span className="material-symbols-outlined text-sm">check</span>
                     Descartar Reporte
@@ -906,8 +957,9 @@ export default function DirectorioPage() {
                           {canDelete && (
                             <button
                               type="button"
+                              disabled={busyActionId === item.id}
                               onClick={() => handleDeleteFeriaItem(item)}
-                              className="text-error hover:opacity-80 p-0.5"
+                              className="text-error hover:opacity-80 p-0.5 disabled:opacity-40"
                               title="Eliminar publicación"
                             >
                               <span className="material-symbols-outlined text-base">delete</span>
@@ -990,16 +1042,18 @@ export default function DirectorioPage() {
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
+                disabled={busyActionId === expandedPhotoUser.id}
                 onClick={() => handleAdminPhotoDecision(expandedPhotoUser, true)}
-                className="h-11 rounded-xl bg-tertiary-container text-on-tertiary-container font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 active:scale-95"
+                className="h-11 rounded-xl bg-tertiary-container text-on-tertiary-container font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 active:scale-95 disabled:opacity-50"
               >
                 <span className="material-symbols-outlined text-base">check_circle</span>
                 Aprobar (N3)
               </button>
               <button
                 type="button"
+                disabled={busyActionId === expandedPhotoUser.id}
                 onClick={() => handleAdminPhotoDecision(expandedPhotoUser, false)}
-                className="h-11 rounded-xl bg-error-container text-on-error-container font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 active:scale-95"
+                className="h-11 rounded-xl bg-error-container text-on-error-container font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 active:scale-95 disabled:opacity-50"
               >
                 <span className="material-symbols-outlined text-base">close</span>
                 Rechazar Foto
@@ -1058,6 +1112,7 @@ export default function DirectorioPage() {
                   ¿Qué vendés o ofrecés?
                 </label>
                 <input
+                  maxLength={100}
                   value={itemTitle}
                   onChange={(e) => setItemTitle(e.target.value)}
                   className="w-full h-11 px-3 rounded-lg bg-surface-container font-body-md text-body-md text-on-surface focus:outline-none"
@@ -1071,6 +1126,7 @@ export default function DirectorioPage() {
                   Detalle / Estado / Horarios
                 </label>
                 <input
+                  maxLength={220}
                   value={itemSubtitle}
                   onChange={(e) => setItemSubtitle(e.target.value)}
                   className="w-full h-11 px-3 rounded-lg bg-surface-container font-body-md text-body-md text-on-surface focus:outline-none"
@@ -1085,6 +1141,7 @@ export default function DirectorioPage() {
                     Precio ($ARS)
                   </label>
                   <input
+                    maxLength={24}
                     value={itemPrice}
                     onChange={(e) => setItemPrice(e.target.value)}
                     className="w-full h-11 px-3 rounded-lg bg-surface-container font-body-md text-body-md text-on-surface focus:outline-none"
@@ -1109,6 +1166,20 @@ export default function DirectorioPage() {
                     <option>Palpalá</option>
                   </select>
                 </div>
+              </div>
+
+              <div>
+                <label className="block font-label-sm text-label-sm text-secondary font-bold mb-1">
+                  WhatsApp de contacto
+                </label>
+                <input
+                  type="tel"
+                  maxLength={28}
+                  value={itemPhone}
+                  onChange={(e) => setItemPhone(e.target.value)}
+                  placeholder="+54 9 388 4123456"
+                  className="w-full h-11 px-3 rounded-lg bg-surface-container font-body-md text-body-md text-on-surface focus:outline-none"
+                />
               </div>
 
               <div>
@@ -1260,6 +1331,7 @@ export default function DirectorioPage() {
               </label>
               <textarea
                 rows={3}
+                maxLength={400}
                 value={reportReason}
                 onChange={(e) => setReportReason(e.target.value)}
                 placeholder="Contanos qué viste mal en esta publicación..."

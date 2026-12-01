@@ -13,6 +13,8 @@ import {
   saveRuntimeSupabaseConfig,
   clearRuntimeSupabaseConfig,
 } from '../lib/supabase';
+import { toFriendlyErrorMessage, logClientError } from '../lib/errorUtils';
+import { useModalBackHandler } from '../lib/useModalBackHandler';
 
 const ZONES = [
   'Centro y Barrios',
@@ -64,8 +66,13 @@ export default function PerfilPage({ mode = 'perfil' }) {
   const [status, setStatus] = useState('online');
 
   const [submitting, setSubmitting] = useState(false);
+  const [googleSubmitting, setGoogleSubmitting] = useState(false);
+  const [moderatingUserId, setModeratingUserId] = useState(null);
+  const [deletingAlertId, setDeletingAlertId] = useState(null);
   const [feedback, setFeedback] = useState(null);
   const [errorMsg, setErrorMsg] = useState(null);
+
+  useModalBackHandler(Boolean(isAdmin && expandedPhotoUser), () => setExpandedPhotoUser(null));
 
   // Estado del Panel de Moderación (Nivel 4)
   const [modTab, setModTab] = useState('pending'); // 'pending' | 'users' | 'alerts'
@@ -114,12 +121,13 @@ export default function PerfilPage({ mode = 'perfil' }) {
           .from('profiles')
           .select('*')
           .order('verification_requested_at', { ascending: false, nullsFirst: false })
-          .order('created_at', { ascending: false }),
+          .order('created_at', { ascending: false })
+          .limit(150),
         supabase
           .from('alerts')
           .select('*')
           .order('created_at', { ascending: false })
-          .limit(30),
+          .limit(60),
       ]);
 
       if (profilesData) setModProfiles(profilesData);
@@ -173,22 +181,27 @@ export default function PerfilPage({ mode = 'perfil' }) {
           setFeedback('¡Cuenta creada! Completá tus datos abajo.');
         }
       } else {
-        await signInWithEmail({ email, password });
+        await signInWithEmail({ email: email.trim(), password });
         setFeedback('Sesión iniciada correctamente.');
       }
     } catch (err) {
-      setErrorMsg(err.message || 'Ocurrió un error al autenticar con Supabase.');
+      logClientError({ scope: 'auth.email', error: err, route: '/perfil' });
+      setErrorMsg(toFriendlyErrorMessage(err, 'No pudimos iniciar sesión. Revisá tus datos.'));
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleGoogleLogin = async () => {
+    if (googleSubmitting) return;
     setErrorMsg(null);
+    setGoogleSubmitting(true);
     try {
       await signInWithGoogle();
     } catch (err) {
-      setErrorMsg(err.message || 'No se pudo iniciar sesión con Google.');
+      logClientError({ scope: 'auth.google', error: err, route: '/perfil' });
+      setErrorMsg(toFriendlyErrorMessage(err, 'No se pudo iniciar sesión con Google.'));
+      setGoogleSubmitting(false);
     }
   };
 
@@ -196,19 +209,25 @@ export default function PerfilPage({ mode = 'perfil' }) {
     e.preventDefault();
     setErrorMsg(null);
     setFeedback(null);
+    const cleanName = fullName.trim().slice(0, 60);
+    if (cleanName.length < 2) {
+      setErrorMsg('Ingresá un nombre o apodo de al menos 2 caracteres.');
+      return;
+    }
     setSubmitting(true);
 
     try {
       await updateProfile({
-        full_name: fullName.trim() || 'Usuario Jujuy',
+        full_name: cleanName,
         vehicle,
         zone,
-        whatsapp: whatsapp.trim(),
+        whatsapp: whatsapp.trim().slice(0, 28),
         status,
       });
-      setFeedback('Datos de perfil actualizados en Supabase.');
+      setFeedback('Datos de perfil actualizados.');
     } catch (err) {
-      setErrorMsg(err.message || 'Error al guardar el perfil en Supabase.');
+      logClientError({ scope: 'perfil.save', error: err, route: '/perfil', userId: user?.id });
+      setErrorMsg(toFriendlyErrorMessage(err, 'Error al guardar tu perfil.'));
     } finally {
       setSubmitting(false);
     }
@@ -229,7 +248,7 @@ export default function PerfilPage({ mode = 'perfil' }) {
     setSubmitting(true);
     try {
       await requestCadeteVerification({
-        whatsapp: whatsapp.trim(),
+        whatsapp: whatsapp.trim().slice(0, 28),
         vehicle,
         zone,
       });
@@ -237,7 +256,8 @@ export default function PerfilPage({ mode = 'perfil' }) {
         '✅ Solicitud enviada. Los administradores de los grupos de WhatsApp verificarán tu número y activarán tu Nivel 2 (Cadete Verificado).'
       );
     } catch (err) {
-      setErrorMsg(err.message || 'No se pudo enviar la solicitud de verificación.');
+      logClientError({ scope: 'perfil.verify_request', error: err, route: '/perfil', userId: user?.id });
+      setErrorMsg(toFriendlyErrorMessage(err, 'No se pudo enviar la solicitud de verificación.'));
     } finally {
       setSubmitting(false);
     }
@@ -245,6 +265,7 @@ export default function PerfilPage({ mode = 'perfil' }) {
 
   // Acciones del Moderador (Admin Común vs Super Admin)
   const handleModerateUser = async (targetUserId, updates, successText, targetUserObj = null) => {
+    if (moderatingUserId === targetUserId) return;
     setErrorMsg(null);
     setFeedback(null);
 
@@ -263,6 +284,7 @@ export default function PerfilPage({ mode = 'perfil' }) {
       normalizedUpdates.score = 98;
     }
 
+    setModeratingUserId(targetUserId);
     try {
       const { error } = await supabase
         .from('profiles')
@@ -283,7 +305,10 @@ export default function PerfilPage({ mode = 'perfil' }) {
       }
       setFeedback(successText);
     } catch (err) {
-      setErrorMsg(`Error al moderar usuario: ${err.message}`);
+      logClientError({ scope: 'moderador.user', error: err, route: '/moderador', userId: user?.id });
+      setErrorMsg(toFriendlyErrorMessage(err, 'No se pudo moderar al usuario.'));
+    } finally {
+      setModeratingUserId(null);
     }
   };
 
@@ -299,18 +324,24 @@ export default function PerfilPage({ mode = 'perfil' }) {
         avatar_url: DEFAULT_AVATAR_URL,
         verification_status: 'rejected',
       },
-      `❌ Foto de ${targetUser.full_name || targetUser.email} rechazada. Se restauró la foto por defecto para que suba una nueva.`
+      `❌ Foto de ${targetUser.full_name || targetUser.email} rechazada. Se restauró la foto por defecto para que suba una nueva.`,
+      targetUser
     );
   };
 
   const handleModerateDeleteAlert = async (alertId) => {
+    if (deletingAlertId === alertId) return;
+    setDeletingAlertId(alertId);
     try {
       const { error } = await supabase.from('alerts').delete().eq('id', alertId);
       if (error) throw error;
       setModAlerts((prev) => prev.filter((a) => a.id !== alertId));
       setFeedback('🗑️ Alerta eliminada del mapa por moderación.');
     } catch (err) {
-      setErrorMsg(`No se pudo borrar la alerta: ${err.message}`);
+      logClientError({ scope: 'moderador.delete_alert', error: err, route: '/moderador', userId: user?.id });
+      setErrorMsg(toFriendlyErrorMessage(err, 'No se pudo borrar la alerta.'));
+    } finally {
+      setDeletingAlertId(null);
     }
   };
 
@@ -587,6 +618,7 @@ export default function PerfilPage({ mode = 'perfil' }) {
                         <div className="grid grid-cols-3 gap-1.5 pt-1">
                           <button
                             type="button"
+                            disabled={moderatingUserId === reqUser.id}
                             onClick={() =>
                               handleModerateUser(
                                 reqUser.id,
@@ -599,13 +631,14 @@ export default function PerfilPage({ mode = 'perfil' }) {
                                 reqUser
                               )
                             }
-                            className="h-9 px-2 rounded-lg bg-tertiary-container text-on-tertiary-container font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 active:scale-95"
+                            className="h-9 px-2 rounded-lg bg-tertiary-container text-on-tertiary-container font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 active:scale-95 disabled:opacity-50"
                           >
                             <span className="material-symbols-outlined text-sm">check_circle</span>
                             Aprobar N2
                           </button>
                           <button
                             type="button"
+                            disabled={moderatingUserId === reqUser.id}
                             onClick={() =>
                               handleModerateUser(
                                 reqUser.id,
@@ -618,15 +651,16 @@ export default function PerfilPage({ mode = 'perfil' }) {
                                 reqUser
                               )
                             }
-                            className="h-9 px-2 rounded-lg bg-primary-fixed text-primary font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 active:scale-95"
+                            className="h-9 px-2 rounded-lg bg-primary-fixed text-primary font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 active:scale-95 disabled:opacity-50"
                           >
                             <span className="material-symbols-outlined text-sm">storefront</span>
                             Aprobar Feria
                           </button>
                           <button
                             type="button"
+                            disabled={moderatingUserId === reqUser.id}
                             onClick={() => handleRejectUserPhoto(reqUser)}
-                            className="h-9 px-2 rounded-lg bg-error-container text-on-error-container font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 active:scale-95"
+                            className="h-9 px-2 rounded-lg bg-error-container text-on-error-container font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 active:scale-95 disabled:opacity-50"
                           >
                             <span className="material-symbols-outlined text-sm">close</span>
                             Rechazar
@@ -644,6 +678,7 @@ export default function PerfilPage({ mode = 'perfil' }) {
               <div className="space-y-2.5 pt-1">
                 <input
                   type="text"
+                  maxLength={60}
                   value={modSearch}
                   onChange={(e) => setModSearch(e.target.value)}
                   placeholder="Buscar por nombre, email o WhatsApp..."
@@ -719,6 +754,7 @@ export default function PerfilPage({ mode = 'perfil' }) {
                           {canEditTarget && (
                             <button
                               type="button"
+                              disabled={moderatingUserId === u.id}
                               onClick={() =>
                                 handleModerateUser(
                                   u.id,
@@ -729,7 +765,7 @@ export default function PerfilPage({ mode = 'perfil' }) {
                                   u
                                 )
                               }
-                              className={`px-2.5 py-1 rounded-full font-label-sm text-[10px] font-extrabold flex-shrink-0 ${
+                              className={`px-2.5 py-1 rounded-full font-label-sm text-[10px] font-extrabold flex-shrink-0 disabled:opacity-50 ${
                                 u.is_banned
                                   ? 'bg-tertiary-container text-on-tertiary-container'
                                   : 'bg-error-container text-on-error-container'
@@ -746,6 +782,7 @@ export default function PerfilPage({ mode = 'perfil' }) {
                               Rol:
                             </span>
                             <select
+                              disabled={moderatingUserId === u.id}
                               value={u.role || 'ciudadano'}
                               onChange={(e) =>
                                 handleModerateUser(
@@ -807,11 +844,12 @@ export default function PerfilPage({ mode = 'perfil' }) {
                       </div>
                       <button
                         type="button"
+                        disabled={deletingAlertId === a.id}
                         onClick={() => handleModerateDeleteAlert(a.id)}
-                        className="px-2.5 py-1.5 rounded-lg bg-error-container text-on-error-container font-label-sm text-label-sm font-extrabold flex items-center gap-1 flex-shrink-0 active:scale-95"
+                        className="px-2.5 py-1.5 rounded-lg bg-error-container text-on-error-container font-label-sm text-label-sm font-extrabold flex items-center gap-1 flex-shrink-0 active:scale-95 disabled:opacity-50"
                       >
                         <span className="material-symbols-outlined text-sm">delete</span>
-                        Borrar
+                        {deletingAlertId === a.id ? 'Borrando...' : 'Borrar'}
                       </button>
                     </div>
                   ))
@@ -864,6 +902,7 @@ export default function PerfilPage({ mode = 'perfil' }) {
                   <input
                     type="text"
                     required
+                    maxLength={60}
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
                     placeholder="Ej: Nico R."
@@ -894,6 +933,7 @@ export default function PerfilPage({ mode = 'perfil' }) {
                   </label>
                   <input
                     type="tel"
+                    maxLength={28}
                     value={whatsapp}
                     onChange={(e) => setWhatsapp(e.target.value)}
                     placeholder="+54 9 388 4123456"
@@ -910,6 +950,7 @@ export default function PerfilPage({ mode = 'perfil' }) {
               <input
                 type="email"
                 required
+                maxLength={120}
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="usuario@jujuy.com"
@@ -925,6 +966,7 @@ export default function PerfilPage({ mode = 'perfil' }) {
                 type="password"
                 required
                 minLength={6}
+                maxLength={72}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Mínimo 6 caracteres"
@@ -958,11 +1000,12 @@ export default function PerfilPage({ mode = 'perfil' }) {
 
           <button
             type="button"
+            disabled={googleSubmitting || submitting}
             onClick={handleGoogleLogin}
-            className="w-full h-12 rounded-full bg-surface-container-low text-on-surface font-label-lg text-label-lg font-bold border border-surface-container-high flex items-center justify-center gap-2 active:scale-95 transition-transform"
+            className="w-full h-12 rounded-full bg-surface-container-low text-on-surface font-label-lg text-label-lg font-bold border border-surface-container-high flex items-center justify-center gap-2 active:scale-95 transition-transform disabled:opacity-60"
           >
             <span className="material-symbols-outlined text-lg text-primary">account_circle</span>
-            Continuar con Google
+            {googleSubmitting ? 'Redirigiendo a Google...' : 'Continuar con Google'}
           </button>
         </div>
       ) : (
@@ -993,6 +1036,7 @@ export default function PerfilPage({ mode = 'perfil' }) {
                   <input
                     type="tel"
                     required
+                    maxLength={28}
                     value={whatsapp}
                     onChange={(e) => setWhatsapp(e.target.value)}
                     placeholder="+54 9 388 412-3456"
@@ -1173,6 +1217,7 @@ export default function PerfilPage({ mode = 'perfil' }) {
                 </label>
                 <input
                   type="text"
+                  maxLength={60}
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   className="w-full h-11 px-3 rounded-xl bg-surface-container-low font-body-md text-body-md text-on-surface focus:outline-none"
@@ -1184,6 +1229,7 @@ export default function PerfilPage({ mode = 'perfil' }) {
                 </label>
                 <input
                   type="tel"
+                  maxLength={28}
                   value={whatsapp}
                   onChange={(e) => setWhatsapp(e.target.value)}
                   placeholder="+54 9 388..."
@@ -1245,8 +1291,8 @@ export default function PerfilPage({ mode = 'perfil' }) {
         </>
       )}
 
-      {/* Configuración Supabase únicamente si falta configurar .env */}
-      {!isSupabaseConfigured && (
+      {/* Configuración Supabase únicamente en desarrollo local si falta configurar .env */}
+      {!import.meta.env.PROD && !isSupabaseConfigured && (
         <div className="bg-surface-container-lowest rounded-xl p-space-md shadow-sm border border-surface-container/60 space-y-2">
           <div className="flex items-center justify-between">
             <span className="font-label-md text-label-md text-on-surface font-bold">
@@ -1340,6 +1386,7 @@ export default function PerfilPage({ mode = 'perfil' }) {
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
+                    disabled={moderatingUserId === expandedPhotoUser.id}
                     onClick={() =>
                       handleModerateUser(
                         expandedPhotoUser.id,
@@ -1352,15 +1399,16 @@ export default function PerfilPage({ mode = 'perfil' }) {
                         expandedPhotoUser
                       )
                     }
-                    className="h-11 rounded-xl bg-tertiary-container text-on-tertiary-container font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 active:scale-95"
+                    className="h-11 rounded-xl bg-tertiary-container text-on-tertiary-container font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 active:scale-95 disabled:opacity-50"
                   >
                     <span className="material-symbols-outlined text-base">check_circle</span>
                     Aprobar Feria
                   </button>
                   <button
                     type="button"
+                    disabled={moderatingUserId === expandedPhotoUser.id}
                     onClick={() => handleRejectUserPhoto(expandedPhotoUser)}
-                    className="h-11 rounded-xl bg-error-container text-on-error-container font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 active:scale-95"
+                    className="h-11 rounded-xl bg-error-container text-on-error-container font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 active:scale-95 disabled:opacity-50"
                   >
                     <span className="material-symbols-outlined text-base">close</span>
                     Rechazar Foto

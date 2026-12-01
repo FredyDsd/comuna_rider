@@ -10,6 +10,8 @@ import {
   parseRssItems,
   isSafePublicHttpUrl,
 } from '../api/noticias.js';
+import { parseSosAlertRow, buildUpdatedSosExtra } from '../src/lib/sosUtils.js';
+import { toFriendlyErrorMessage, fetchWithTimeout } from '../src/lib/errorUtils.js';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const readRepoFile = (relPath) => fs.readFileSync(path.join(ROOT_DIR, relPath), 'utf8');
@@ -86,3 +88,82 @@ test('SQL schema y migración endurecen RLS, triggers anti-escalada e índices',
     assert.doesNotMatch(sql, /create policy "Directorio y mercado visible para todos"\s+on public\.directory_items for select\s+using \(true\)/i);
   }
 });
+
+test('sosUtils: buildUpdatedSosExtra preserva dirección, GPS real y helpers al sumar ayuda', () => {
+  const row = {
+    id: 'sos-1',
+    user_id: 'u-1',
+    category: 'sos',
+    type: 'sos',
+    title: 'Pinchadura',
+    description: 'Auxilio',
+    zone: 'Centro',
+    lat: -24.185,
+    lng: -65.299,
+    confirm_count: 1,
+    created_at: new Date().toISOString(),
+    extra: JSON.stringify({
+      subType: 'sos',
+      urgency: 'mecanico',
+      phone: '+54 9 388 4000111',
+      eventTime: '18:30 hs',
+      address: 'Av. Almirante Brown 1100, San Pedrito',
+      isRealGps: true,
+      accuracy: 18,
+      helpers: ['Nico'],
+      expiresAt: Date.now() + 60000,
+    }),
+  };
+
+  const parsed = parseSosAlertRow(row);
+  assert.ok(parsed);
+  const updated = buildUpdatedSosExtra(parsed, { helpers: [...parsed.helpers, 'Franco'] });
+  assert.equal(updated.address, 'Av. Almirante Brown 1100, San Pedrito');
+  assert.equal(updated.isRealGps, true);
+  assert.equal(updated.accuracy, 18);
+  assert.deepEqual(updated.helpers, ['Nico', 'Franco']);
+});
+
+test('errorUtils: traduce errores comunes al español y fetchWithTimeout aborta por timeout', async () => {
+  assert.equal(
+    toFriendlyErrorMessage(new Error('Invalid login credentials')),
+    'Correo o contraseña incorrectos.'
+  );
+  assert.equal(
+    toFriendlyErrorMessage(new Error('Failed to fetch')),
+    'Sin conexión o señal muy débil. Verificá tus datos e intentá otra vez.'
+  );
+  assert.equal(
+    toFriendlyErrorMessage(new Error('new row violates row-level security policy')),
+    'No tenés permisos suficientes para realizar esta acción.'
+  );
+
+  await assert.rejects(
+    () => fetchWithTimeout('http://10.255.255.1', {}, 25),
+    (err) => err?.name === 'AbortError'
+  );
+});
+
+test('Frontend endurecido: sin alert() nativos, sin teléfono ficticio fallback en Feria ni badge fijo', () => {
+  for (const page of [
+    'src/pages/MapaPage.jsx',
+    'src/pages/TurnosPage.jsx',
+    'src/pages/DirectorioPage.jsx',
+    'src/pages/NoticiasPage.jsx',
+    'src/pages/PerfilPage.jsx',
+  ]) {
+    const src = readRepoFile(page);
+    assert.doesNotMatch(src, /(^|[^\w.])alert\(/m, `Se encontró alert() en ${page}`);
+  }
+
+  const feriaSrc = readRepoFile('src/pages/DirectorioPage.jsx');
+  assert.doesNotMatch(feriaSrc, /profile\?\.whatsapp\s*\|\|\s*['"]5493884123456['"]/);
+  assert.doesNotMatch(feriaSrc, /Vendedor Confiable/);
+
+  const noticiasSrc = readRepoFile('src/pages/NoticiasPage.jsx');
+  assert.doesNotMatch(noticiasSrc, /\/api\/noticias\?t=/);
+
+  const navSrc = readRepoFile('src/components/BottomNav.jsx');
+  assert.doesNotMatch(navSrc, /badge:\s*'3'/);
+});
+

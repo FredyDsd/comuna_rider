@@ -21,6 +21,14 @@ export function compressAvatarFile(file, size = 360, quality = 0.84) {
       reject(new Error('No se seleccionó ningún archivo de imagen.'));
       return;
     }
+    if (file.type && !file.type.startsWith('image/')) {
+      reject(new Error('El archivo seleccionado debe ser una imagen (JPG, PNG o WebP).'));
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      reject(new Error('La imagen pesa más de 8 MB. Elegí una foto más liviana.'));
+      return;
+    }
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('No se pudo leer la imagen seleccionada.'));
     reader.onload = () => {

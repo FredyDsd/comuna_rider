@@ -2,6 +2,8 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useNavigate } from 'react-router-dom';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { useAuth, DEFAULT_AVATAR_URL } from '../context/AuthContext';
+import { toFriendlyErrorMessage, logClientError } from '../lib/errorUtils';
+import { useModalBackHandler } from '../lib/useModalBackHandler';
 
 // Únicas zonas reales de logueo en PedidosYa Jujuy
 const PEYA_LOGIN_ZONES = ['Centro', 'Los Perales'];
@@ -231,7 +233,7 @@ export default function TurnosPage() {
     isNextWeekUnlocked,
   } = useMemo(() => buildTwoWeeksCalendar(), []);
   const seedShifts = useMemo(
-    () => buildInitialSeeds(calendarDays, todayIso),
+    () => (isSupabaseConfigured ? [] : buildInitialSeeds(calendarDays, todayIso)),
     [calendarDays, todayIso]
   );
 
@@ -257,10 +259,14 @@ export default function TurnosPage() {
   const [publishComment, setPublishComment] = useState('');
   const [publishWhatsapp, setPublishWhatsapp] = useState('+54 9 388 ');
   const [savingShift, setSavingShift] = useState(false);
+  const [deletingShiftId, setDeletingShiftId] = useState(null);
   const [toastMessage, setToastMessage] = useState(null);
 
   const [dbShifts, setDbShifts] = useState([]);
   const [deletedSeedIds, setDeletedSeedIds] = useState([]);
+
+  useModalBackHandler(isPublishModalOpen, () => !savingShift && setIsPublishModalOpen(false));
+  useModalBackHandler(isPhotoSafetyModalOpen, () => setIsPhotoSafetyModalOpen(false));
 
   const hasSavedPhoneInProfile = hasValidPhone(profile?.whatsapp);
 
@@ -291,25 +297,32 @@ export default function TurnosPage() {
       const { data, error } = await supabase
         .from('shifts')
         .select('*')
-        .order('created_at', { ascending: false });
+        .gte('day_id', todayIso)
+        .order('created_at', { ascending: false })
+        .limit(150);
 
       if (error || !data) return;
 
-      const ownerIds = [...new Set(data.map((r) => r.user_id).filter(Boolean))];
+      const missingPhoneOwnerIds = [
+        ...new Set(
+          data
+            .filter((r) => !parseShiftDetail(r.detail).whatsapp && r.user_id)
+            .map((r) => r.user_id)
+        ),
+      ];
       let phoneByUserId = {};
-      if (ownerIds.length > 0) {
+      if (missingPhoneOwnerIds.length > 0) {
         try {
-          const { data: profilesData } = await supabase
-            .from('profiles')
-            .select('id, whatsapp')
-            .in('id', ownerIds);
-          if (profilesData) {
-            profilesData.forEach((p) => {
+          const { data: contactsData } = await supabase.rpc('get_shift_contacts', {
+            target_ids: missingPhoneOwnerIds,
+          });
+          if (Array.isArray(contactsData)) {
+            contactsData.forEach((p) => {
               if (p.whatsapp) phoneByUserId[p.id] = p.whatsapp;
             });
           }
         } catch {
-          // Si falla la consulta auxiliar de perfiles continúa con los datos del turno
+          // Si falla la consulta auxiliar de contactos continúa con los datos del turno
         }
       }
 
@@ -358,14 +371,19 @@ export default function TurnosPage() {
     fetchShifts();
 
     if (!isSupabaseConfigured) return;
+    let debounceTimer = null;
     const channel = supabase
       .channel('public:shifts')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'shifts' }, () => {
-        fetchShifts();
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(() => {
+          fetchShifts();
+        }, 350);
       })
       .subscribe();
 
     return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
       supabase.removeChannel(channel);
     };
   }, [fetchShifts]);
@@ -450,18 +468,37 @@ export default function TurnosPage() {
       return;
     }
 
+    if (!startTime || !endTime || startTime === endTime) {
+      showToast('Elegí una hora de inicio y fin distintas para tu turno.');
+      return;
+    }
+
+    const candidateRange = `${startTime} – ${endTime}`;
+    if (isShiftExpired({ day_id: publishDay, time: candidateRange }, todayIso)) {
+      showToast('Ese horario de hoy ya finalizó. Elegí una franja vigente.');
+      return;
+    }
+
+    const hasExactDuplicate = myShifts.some(
+      (s) => s.day_id === publishDay && s.time === candidateRange
+    );
+    if (hasExactDuplicate) {
+      showToast('Ya tenés publicado exactamente ese mismo día y horario.');
+      return;
+    }
+
     const rawPhone = hasSavedPhoneInProfile ? profile.whatsapp : publishWhatsapp;
     if (!hasValidPhone(rawPhone)) {
-      alert('Ingresá un WhatsApp válido (con característica) para guardarlo en tu perfil.');
+      showToast('Ingresá un WhatsApp válido (con característica) para guardarlo en tu perfil.');
       return;
     }
 
     setSavingShift(true);
-    const cadeteName = profile?.full_name || user.email?.split('@')[0] || 'Cadete Jujuy';
+    const cadeteName = (profile?.full_name || user.email?.split('@')[0] || 'Cadete Jujuy').slice(0, 75);
     const isSuelto = publishType === 'ceder';
     const formattedPhone = formatArPhone(rawPhone);
     const vehicle = profile?.vehicle || 'Moto';
-    const cleanNote = publishComment.trim();
+    const cleanNote = publishComment.trim().slice(0, 140);
 
     // Si aún no tenía teléfono en su perfil, se guarda esta única vez en Supabase
     if (!hasSavedPhoneInProfile) {
@@ -520,7 +557,8 @@ export default function TurnosPage() {
       setIsPublishModalOpen(false);
       showToast('¡Turno publicado! Los compañeros podrán pedirlo por WhatsApp.');
     } catch (err) {
-      alert(`Error al publicar turno en Supabase: ${err.message}`);
+      logClientError({ scope: 'turnos.publish', error: err, route: '/turnos', userId: user?.id });
+      showToast(toFriendlyErrorMessage(err, 'No se pudo publicar el turno. Intentá de nuevo.'));
     } finally {
       setSavingShift(false);
     }
@@ -528,7 +566,8 @@ export default function TurnosPage() {
 
   // Control estricto: el usuario SOLO puede borrar sus propios horarios publicados
   const handleDeleteShift = async (shift) => {
-    if (!user || shift.user_id !== user.id) return;
+    if (!user || shift.user_id !== user.id || deletingShiftId === shift.id) return;
+    setDeletingShiftId(shift.id);
     try {
       if (shift.isFromDb && isSupabaseConfigured) {
         const { error } = await supabase
@@ -545,7 +584,10 @@ export default function TurnosPage() {
       }
       showToast('Tu horario publicado fue eliminado.');
     } catch (err) {
-      alert(`No se pudo borrar tu turno: ${err.message}`);
+      logClientError({ scope: 'turnos.delete', error: err, route: '/turnos', userId: user?.id });
+      showToast(toFriendlyErrorMessage(err, 'No se pudo borrar tu turno.'));
+    } finally {
+      setDeletingShiftId(null);
     }
   };
 
@@ -787,12 +829,13 @@ export default function TurnosPage() {
                   {isMyShift && (
                     <button
                       type="button"
+                      disabled={deletingShiftId === shift.id}
                       onClick={() => handleDeleteShift(shift)}
                       title="Borrar mi turno publicado"
-                      className="h-7 px-2.5 rounded-full bg-error-container text-on-error-container font-label-sm text-label-sm font-extrabold flex items-center gap-1 active:scale-90 transition-transform flex-shrink-0"
+                      className="h-7 px-2.5 rounded-full bg-error-container text-on-error-container font-label-sm text-label-sm font-extrabold flex items-center gap-1 active:scale-90 transition-transform flex-shrink-0 disabled:opacity-50"
                     >
                       <span className="material-symbols-outlined text-sm">delete</span>
-                      <span>Borrar</span>
+                      <span>{deletingShiftId === shift.id ? 'Borrando...' : 'Borrar'}</span>
                     </button>
                   )}
                 </div>
@@ -1006,6 +1049,7 @@ export default function TurnosPage() {
                   </label>
                   <input
                     type="tel"
+                    maxLength={28}
                     value={publishWhatsapp}
                     onChange={(e) => setPublishWhatsapp(e.target.value)}
                     onBlur={() => setPublishWhatsapp((prev) => formatArPhone(prev))}
@@ -1020,6 +1064,7 @@ export default function TurnosPage() {
                   Nota o Cambio Buscado (Opcional)
                 </label>
                 <input
+                  maxLength={140}
                   value={publishComment}
                   onChange={(e) => setPublishComment(e.target.value)}
                   className="w-full h-11 bg-surface-container-low rounded-xl px-3 font-body-md text-body-md text-on-surface outline-none"

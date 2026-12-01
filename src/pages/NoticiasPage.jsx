@@ -1,13 +1,16 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import {
   parseSosAlertRow,
   buildSosShareWhatsappUrl,
+  buildUpdatedSosExtra,
   LAST_LOCAL_SOS_KEY,
   markSosIdAsSeen,
 } from '../lib/sosUtils';
+import { fetchWithTimeout, toFriendlyErrorMessage, logClientError } from '../lib/errorUtils';
+import { useModalBackHandler } from '../lib/useModalBackHandler';
 
 const ADMIN_NOTICE_BADGE = '📢 Aviso Admin';
 const NEWS_CACHE_KEY = 'comuna_rider_news_cache_v2';
@@ -307,6 +310,11 @@ export default function NoticiasPage() {
   const [newsError, setNewsError] = useState(null);
 
   const [toastMessage, setToastMessage] = useState(null);
+  const lastManualRefreshRef = useRef(0);
+
+  useModalBackHandler(Boolean(isAdmin && isPublishModalOpen), () => {
+    if (!savingNotice) setIsPublishModalOpen(false);
+  });
 
   const showToast = useCallback((msg) => {
     setToastMessage(msg);
@@ -352,6 +360,12 @@ export default function NoticiasPage() {
   const fetchNews = useCallback(
     async ({ force = false } = {}) => {
       if (force) {
+        const elapsed = Date.now() - lastManualRefreshRef.current;
+        if (elapsed < 15000) {
+          showToast('Esperá unos segundos antes de volver a actualizar.');
+          return;
+        }
+        lastManualRefreshRef.current = Date.now();
         setRefreshingNews(true);
       } else if (newsItems.length === 0) {
         setLoadingNews(true);
@@ -359,8 +373,7 @@ export default function NoticiasPage() {
       setNewsError(null);
 
       try {
-        const url = force ? `/api/noticias?t=${Date.now()}` : '/api/noticias';
-        const res = await fetch(url);
+        const res = await fetchWithTimeout('/api/noticias', {}, 9000);
         if (!res.ok) {
           throw new Error(`Error del servidor (${res.status})`);
         }
@@ -376,7 +389,10 @@ export default function NoticiasPage() {
       } catch (err) {
         console.warn('Error cargando novedades automáticas:', err);
         setNewsError(
-          'No pudimos actualizar las novedades ahora. Verificá tu conexión o intentá de nuevo.'
+          toFriendlyErrorMessage(
+            err,
+            'No pudimos actualizar las novedades ahora. Verificá tu conexión o intentá de nuevo.'
+          )
         );
       } finally {
         setLoadingNews(false);
@@ -565,14 +581,15 @@ export default function NoticiasPage() {
       setIsPublishModalOpen(false);
       showToast('📢 Aviso oficial publicado para todos los cadetes.');
     } catch (err) {
-      showToast(`No se pudo publicar el aviso: ${err.message}`);
+      logClientError({ scope: 'novedades.publish_notice', error: err, route: '/novedades', userId: user?.id });
+      showToast(toFriendlyErrorMessage(err, 'No se pudo publicar el aviso oficial.'));
     } finally {
       setSavingNotice(false);
     }
   };
 
   const handleDeleteNotice = async (notice) => {
-    if (!isAdmin) return;
+    if (!isAdmin || deletingNoticeId === notice.id) return;
     if (!window.confirm(`¿Eliminar el aviso "${notice.title}"?`)) return;
 
     setDeletingNoticeId(notice.id);
@@ -585,7 +602,8 @@ export default function NoticiasPage() {
       setAnnouncements((prev) => prev.filter((item) => item.id !== notice.id));
       showToast('🗑️ Aviso eliminado.');
     } catch (err) {
-      showToast(`Error al eliminar aviso: ${err.message}`);
+      logClientError({ scope: 'novedades.delete_notice', error: err, route: '/novedades', userId: user?.id });
+      showToast(toFriendlyErrorMessage(err, 'No se pudo eliminar el aviso.'));
     } finally {
       setDeletingNoticeId(null);
     }
@@ -599,38 +617,53 @@ export default function NoticiasPage() {
   };
 
   const handleOfferSosHelp = async (sos) => {
-    if (!canUseCadeteTools || !user) return;
+    if (!canUseCadeteTools || !user || helpingSosId === sos.id) return;
     const helperName = profile?.full_name || user.email?.split('@')[0] || 'Compañero';
     if (sos.helpers.includes(helperName)) return;
-    const nextHelpers = [...sos.helpers, helperName];
     setHelpingSosId(sos.id);
 
     try {
+      let nextHelpers = [...sos.helpers, helperName];
+      let nextConfirm = (sos.confirmCount || 1) + 1;
+
       if (isSupabaseConfigured && !String(sos.id).startsWith('local-')) {
-        const updatedExtra = {
-          subType: 'sos',
-          urgency: sos.urgency,
-          phone: sos.phone,
-          eventTime: sos.time,
-          address: sos.zone,
-          isRealGps: sos.isRealGps,
+        const { data: freshRow, error: fetchErr } = await supabase
+          .from('alerts')
+          .select('confirm_count, extra')
+          .eq('id', sos.id)
+          .maybeSingle();
+        if (fetchErr) throw fetchErr;
+
+        const freshParsed = freshRow ? parseSosAlertRow({ ...sos, ...freshRow }) : sos;
+        const freshHelpers = Array.isArray(freshParsed?.helpers) ? freshParsed.helpers : sos.helpers;
+        nextHelpers = freshHelpers.includes(helperName)
+          ? freshHelpers
+          : [...freshHelpers, helperName];
+        nextConfirm = (freshRow?.confirm_count ?? sos.confirmCount ?? 1) + 1;
+
+        const updatedExtra = buildUpdatedSosExtra(freshParsed || sos, {
           helpers: nextHelpers,
-          expiresAt: sos.expiresAt,
-        };
-        await supabase
+        });
+        const { error } = await supabase
           .from('alerts')
           .update({
-            confirm_count: (sos.confirmCount || 1) + 1,
+            confirm_count: nextConfirm,
             extra: JSON.stringify(updatedExtra),
           })
           .eq('id', sos.id);
+        if (error) throw error;
       }
       setSosAlerts((prev) =>
-        prev.map((item) => (item.id === sos.id ? { ...item, helpers: nextHelpers } : item))
+        prev.map((item) =>
+          item.id === sos.id
+            ? { ...item, helpers: nextHelpers, confirmCount: nextConfirm }
+            : item
+        )
       );
       showToast('🤝 Avisado al compañero que vas en camino.');
     } catch (err) {
-      showToast(`No se pudo registrar asistencia: ${err.message}`);
+      logClientError({ scope: 'novedades.sos_help', error: err, route: '/novedades', userId: user?.id });
+      showToast(toFriendlyErrorMessage(err, 'No se pudo registrar tu asistencia.'));
     } finally {
       setHelpingSosId(null);
     }
@@ -653,7 +686,8 @@ export default function NoticiasPage() {
       window.dispatchEvent(new CustomEvent('comuna-sos-resolved', { detail: { id: sos.id } }));
       showToast('✅ Alerta SOS cerrada.');
     } catch (err) {
-      showToast(`No se pudo cerrar el SOS: ${err.message}`);
+      logClientError({ scope: 'novedades.resolve_sos', error: err, route: '/novedades', userId: user?.id });
+      showToast(toFriendlyErrorMessage(err, 'No se pudo cerrar la alerta SOS.'));
     }
   };
 

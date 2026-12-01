@@ -50,9 +50,28 @@ export function parseSosAlertRow(row) {
       : Array.isArray(row.helpers)
       ? row.helpers
       : [],
+    accuracy: typeof parsed.accuracy === 'number' ? parsed.accuracy : null,
     confirmCount: row.confirm_count ?? row.confirmCount ?? 1,
     expiresAt,
     createdAt: row.created_at || new Date(createdMs).toISOString(),
+  };
+}
+
+/**
+ * Construye el JSON `extra` preservando siempre la dirección detectada y metadatos previos del SOS.
+ */
+export function buildUpdatedSosExtra(sos, patch = {}) {
+  return {
+    subType: 'sos',
+    urgency: sos?.urgency || 'mecanico',
+    phone: sos?.phone || '',
+    eventTime: sos?.time || 'Reciente',
+    address: sos?.zone || 'Jujuy',
+    isRealGps: Boolean(sos?.isRealGps),
+    accuracy: typeof sos?.accuracy === 'number' ? sos.accuracy : null,
+    helpers: Array.isArray(sos?.helpers) ? sos.helpers : [],
+    expiresAt: sos?.expiresAt ?? Date.now() + SOS_TTL_MS,
+    ...patch,
   };
 }
 

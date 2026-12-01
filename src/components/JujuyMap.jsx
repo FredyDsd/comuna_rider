@@ -182,16 +182,17 @@ function buildPinPopupHtml(item) {
       : '#ea0029';
 
   if (item.type === 'gomerias') {
-    const cleanPhone = (item.phone || '').replace(/\D/g, '');
+    const cleanDigits = (item.phone || '').replace(/\D/g, '');
+    const safeTel = cleanDigits ? `+${cleanDigits}` : '';
     return `<div style="font-family: 'Plus Jakarta Sans', sans-serif; min-width: 190px;">
       <div style="font-size: 10px; font-weight: 800; color: ${badgeColor}; text-transform: uppercase;">${escapeHtml(item.badge || 'Gomería / Taller')}</div>
       <div style="font-size: 13px; font-weight: 800; color: #151c27; margin-top: 2px;">${escapeHtml(item.title)}</div>
       <div style="font-size: 11px; color: #575e70; margin-top: 3px;">${escapeHtml(item.address || item.desc)}</div>
       <div style="font-size: 11px; font-weight: 700; color: #151c27; margin-top: 4px;">🕒 ${escapeHtml(item.hours || 'Consultar horario')}</div>
       ${
-        cleanPhone
+        safeTel
           ? `<div style="margin-top: 6px; display: flex; gap: 6px;">
-              <a href="tel:${escapeHtml(item.phone)}" style="font-size: 11px; font-weight: 800; color: #00b67a; text-decoration: none;">📞 Llamar</a>
+              <a href="tel:${safeTel}" style="font-size: 11px; font-weight: 800; color: #00b67a; text-decoration: none;">📞 Llamar</a>
               <a href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
                 `${item.title} ${item.address || ''} Jujuy`
               )}" target="_blank" rel="noopener noreferrer" style="font-size: 11px; font-weight: 800; color: #0284c7; text-decoration: none;">🗺️ Maps</a>

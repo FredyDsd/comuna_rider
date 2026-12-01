@@ -3,7 +3,9 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import JujuyMap, { JUJUY_MACRO_ZONES, JUJUY_ZONES_COORDS } from '../components/JujuyMap';
-import { LAST_LOCAL_SOS_KEY } from '../lib/sosUtils';
+import { LAST_LOCAL_SOS_KEY, buildUpdatedSosExtra, parseSosAlertRow } from '../lib/sosUtils';
+import { fetchWithTimeout, toFriendlyErrorMessage, logClientError } from '../lib/errorUtils';
+import { useModalBackHandler } from '../lib/useModalBackHandler';
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -495,8 +497,12 @@ export default function MapaPage() {
   // Capas separadas (NUNCA mezcladas): 'controles' | 'calles' | 'gomerias' | 'clientes' | 'sos'
   const [activeLayer, setActiveLayer] = useState('controles');
 
-  // Datos combinados (semillas + Supabase + ediciones locales)
-  const [seeds] = useState(() => getInitialSeeds());
+  // Datos combinados (semillas solo en demo local sin Supabase + Supabase + ediciones locales)
+  const [seeds] = useState(() =>
+    isSupabaseConfigured
+      ? { controles: [], calles: [], gomerias: [], clientes: [], sos: [] }
+      : getInitialSeeds()
+  );
   const [dbItems, setDbItems] = useState([]);
   const [localExtrasById, setLocalExtrasById] = useState(() => {
     try {
@@ -524,6 +530,15 @@ export default function MapaPage() {
   const [isPlacingPin, setIsPlacingPin] = useState(false);
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
   const [savingAlert, setSavingAlert] = useState(false);
+  const [busyItemId, setBusyItemId] = useState(null);
+  const [toastMessage, setToastMessage] = useState(null);
+
+  const showToast = useCallback((msg) => {
+    setToastMessage(msg);
+    setTimeout(() => {
+      setToastMessage((prev) => (prev === msg ? null : prev));
+    }, 3400);
+  }, []);
 
   // Formulario al soltar pin ("Agregar Alerta")
   const [reportLayer, setReportLayer] = useState('controles');
@@ -552,6 +567,11 @@ export default function MapaPage() {
   const [isPickingSosOnMap, setIsPickingSosOnMap] = useState(false);
   const [sendingSos, setSendingSos] = useState(false);
   const [lastSentSos, setLastSentSos] = useState(null);
+
+  useModalBackHandler(isReportModalOpen, () => !savingAlert && setIsReportModalOpen(false));
+  useModalBackHandler(Boolean(isSosModalOpen && canUseCadeteTools), () => {
+    if (!sendingSos) setIsSosModalOpen(false);
+  });
 
   // Clima
   const [isWeatherExpanded, setIsWeatherExpanded] = useState(false);
@@ -694,14 +714,17 @@ export default function MapaPage() {
     setSelectedSubzoneCoords(sub.coords);
   };
 
-  // Cargar alertas desde Supabase y mapearlas a sus capas separadas
+  // Cargar alertas vigentes desde Supabase y mapearlas a sus capas separadas
   const fetchAlerts = useCallback(async () => {
     if (!isSupabaseConfigured) return;
     try {
+      const elevenDaysAgoIso = new Date(Date.now() - 11 * DAY_MS).toISOString();
       const { data, error } = await supabase
         .from('alerts')
         .select('*')
-        .order('created_at', { ascending: false });
+        .or(`category.in.(gomeria,cuponeros),created_at.gte.${elevenDaysAgoIso}`)
+        .order('created_at', { ascending: false })
+        .limit(200);
 
       if (!error && data) {
         const mapRows = data.filter(
@@ -787,10 +810,14 @@ export default function MapaPage() {
     fetchAlerts();
 
     if (!isSupabaseConfigured) return;
+    let debounceTimer = null;
     const channel = supabase
       .channel('public:alerts:realtime')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'alerts' }, (payload) => {
-        fetchAlerts();
+        if (debounceTimer) clearTimeout(debounceTimer);
+        debounceTimer = setTimeout(() => {
+          fetchAlerts();
+        }, 350);
         if (
           payload.eventType === 'INSERT' &&
           payload.new?.category === 'sos' &&
@@ -806,6 +833,7 @@ export default function MapaPage() {
       .subscribe();
 
     return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
       supabase.removeChannel(channel);
     };
   }, [fetchAlerts, user?.id]);
@@ -866,8 +894,10 @@ export default function MapaPage() {
 
     async function loadWeather() {
       try {
-        const res = await fetch(
-          `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m&hourly=temperature_2m,precipitation_probability,precipitation,wind_speed_10m,weather_code&forecast_days=2&timezone=America%2FArgentina%2FJujuy`
+        const res = await fetchWithTimeout(
+          `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lng}&current=temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m&hourly=temperature_2m,precipitation_probability,precipitation,wind_speed_10m,weather_code&forecast_days=2&timezone=America%2FArgentina%2FJujuy`,
+          {},
+          8000
         );
         if (!res.ok) return;
         const data = await res.json();
@@ -986,10 +1016,12 @@ export default function MapaPage() {
     }
   };
 
-  const resolveReverseAddress = useCallback(async (lat, lng) => {
+  const resolveReverseAddress = useCallback(async (lat, lng, timeoutMs = 3000) => {
     try {
-      const res = await fetch(
-        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&accept-language=es`
+      const res = await fetchWithTimeout(
+        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&accept-language=es`,
+        {},
+        timeoutMs
       );
       if (!res.ok) return '';
       const data = await res.json();
@@ -1031,16 +1063,18 @@ export default function MapaPage() {
       navigate('/perfil');
       return;
     }
-    if (!reportTitle.trim()) {
-      alert('Ingresá una ubicación, nombre o dirección antes de publicar.');
+    const cleanTitle = reportTitle.trim().slice(0, 150);
+    if (cleanTitle.length < 3) {
+      showToast('Ingresá una ubicación, nombre o dirección (mín. 3 caracteres).');
       return;
     }
 
     setSavingAlert(true);
-    const authorName =
+    const authorName = (
       profile?.full_name ||
       user.email?.split('@')[0] ||
-      (canUseCadeteTools ? 'Cadete Verificado' : 'Vecino Jujuy');
+      (canUseCadeteTools ? 'Cadete Verificado' : 'Vecino Jujuy')
+    ).slice(0, 70);
     const authorRoleLabel = canUseCadeteTools ? 'Delivery' : 'Vecino';
     const vehicle = canUseCadeteTools ? profile?.vehicle || 'Moto' : 'Ciudadano';
     const defaultCoords =
@@ -1103,22 +1137,23 @@ export default function MapaPage() {
       };
     }
 
+    const cleanDesc = reportDesc.trim().slice(0, 1000);
     const resolvedDescription =
       reportLayer === 'controles'
-        ? reportDesc.trim()
-        : reportDesc.trim() ||
-        (reportLayer === 'clientes'
-          ? extraObj.tag
-          : `Reportado por ${authorRoleLabel}: ${authorName}.`);
+        ? cleanDesc
+        : cleanDesc ||
+          (reportLayer === 'clientes'
+            ? extraObj.tag
+            : `Reportado por ${authorRoleLabel}: ${authorName}.`);
 
     const newDbRow = {
       user_id: user.id,
-      author_name: `${authorName} (${vehicle})`,
+      author_name: `${authorName} (${vehicle})`.slice(0, 95),
       vehicle,
       type,
       category,
-      badge,
-      title: reportTitle.trim(),
+      badge: badge.slice(0, 75),
+      title: cleanTitle,
       description: resolvedDescription,
       zone: selectedZone,
       lat: finalLat,
@@ -1163,8 +1198,10 @@ export default function MapaPage() {
       setActiveLayer(reportLayer);
       setPickedCoords(null);
       setIsReportModalOpen(false);
+      showToast('📍 Punto publicado en el mapa.');
     } catch (err) {
-      alert(`Error al publicar en el mapa: ${err.message}`);
+      logClientError({ scope: 'mapa.publish_alert', error: err, route: '/', userId: user?.id });
+      showToast(toFriendlyErrorMessage(err, 'No se pudo publicar en el mapa.'));
     } finally {
       setSavingAlert(false);
     }
@@ -1178,9 +1215,11 @@ export default function MapaPage() {
       }
       return;
     }
-    if (confirmedItems[item.id]) return;
+    if (confirmedItems[item.id] || busyItemId === item.id) return;
 
-    const nextCount = (item.confirmCount || 1) + 1;
+    const prevConfirmCount = item.confirmCount || 1;
+    const prevExpiresAt = item.expiresAt;
+    let nextCount = prevConfirmCount + 1;
     let nextExpiresAt = item.expiresAt;
     if (item.subType === 'control') {
       nextExpiresAt = Math.max(Date.now(), item.expiresAt || Date.now()) + 45 * 60 * 1000;
@@ -1188,22 +1227,51 @@ export default function MapaPage() {
       nextExpiresAt = Math.max(Date.now(), item.expiresAt || Date.now()) + 60 * 60 * 1000;
     }
 
+    setBusyItemId(item.id);
     setConfirmedItems((prev) => ({ ...prev, [item.id]: true }));
     saveLocalOverride(item.id, {
       confirmCount: nextCount,
       expiresAt: nextExpiresAt,
     });
 
-    if (item.isFromDb && isSupabaseConfigured) {
-      const updatedExtra = {
-        subType: item.subType,
-        expiresAt: nextExpiresAt,
-        dismissVotes: item.dismissVotes || 0,
-      };
-      await supabase
-        .from('alerts')
-        .update({ confirm_count: nextCount, extra: JSON.stringify(updatedExtra) })
-        .eq('id', item.id);
+    try {
+      if (item.isFromDb && isSupabaseConfigured) {
+        const { data: freshRow, error: readErr } = await supabase
+          .from('alerts')
+          .select('confirm_count, extra')
+          .eq('id', item.id)
+          .maybeSingle();
+        if (readErr) throw readErr;
+
+        const freshExtra = parseExtraJson(freshRow?.extra);
+        nextCount = (freshRow?.confirm_count ?? prevConfirmCount) + 1;
+        const baseExp = freshExtra.expiresAt ?? nextExpiresAt;
+        if (item.subType === 'control') {
+          nextExpiresAt = Math.max(Date.now(), baseExp || Date.now()) + 45 * 60 * 1000;
+        } else if (item.subType === 'lluvia') {
+          nextExpiresAt = Math.max(Date.now(), baseExp || Date.now()) + 60 * 60 * 1000;
+        }
+
+        const updatedExtra = {
+          ...freshExtra,
+          subType: item.subType,
+          expiresAt: nextExpiresAt,
+          dismissVotes: freshExtra.dismissVotes ?? item.dismissVotes ?? 0,
+        };
+        const { error } = await supabase
+          .from('alerts')
+          .update({ confirm_count: nextCount, extra: JSON.stringify(updatedExtra) })
+          .eq('id', item.id);
+        if (error) throw error;
+        saveLocalOverride(item.id, { confirmCount: nextCount, expiresAt: nextExpiresAt });
+      }
+    } catch (err) {
+      setConfirmedItems((prev) => ({ ...prev, [item.id]: false }));
+      saveLocalOverride(item.id, { confirmCount: prevConfirmCount, expiresAt: prevExpiresAt });
+      logClientError({ scope: 'mapa.confirm_alert', error: err, route: '/', userId: user?.id });
+      showToast(toFriendlyErrorMessage(err, 'No se pudo confirmar la alerta.'));
+    } finally {
+      setBusyItemId(null);
     }
   };
 
@@ -1213,6 +1281,7 @@ export default function MapaPage() {
       navigate('/perfil');
       return;
     }
+    if (busyItemId === item.id) return;
     const isOwnerOrAdmin = user && (item.user_id === user.id || isAdmin);
 
     // Gomerías y Clientes: SOLO el Moderador Nivel 4 (isAdmin) puede eliminar de la agenda estable
@@ -1221,87 +1290,154 @@ export default function MapaPage() {
       if (!window.confirm(`¿Eliminar "${item.title}" de la agenda permanente (solo Moderador)?`)) {
         return;
       }
-      if (item.isFromDb && isSupabaseConfigured) {
-        await supabase.from('alerts').delete().eq('id', item.id);
-        setDbItems((prev) => prev.filter((d) => d.id !== item.id));
-      } else {
-        saveLocalOverride(item.id, { deleted: true });
+      setBusyItemId(item.id);
+      try {
+        if (item.isFromDb && isSupabaseConfigured) {
+          const { error } = await supabase.from('alerts').delete().eq('id', item.id);
+          if (error) throw error;
+          setDbItems((prev) => prev.filter((d) => d.id !== item.id));
+        } else {
+          saveLocalOverride(item.id, { deleted: true });
+        }
+        showToast('🗑️ Registro eliminado de la agenda.');
+      } catch (err) {
+        logClientError({ scope: 'mapa.delete_permanent', error: err, route: '/', userId: user?.id });
+        showToast(toFriendlyErrorMessage(err, 'No se pudo eliminar el registro.'));
+      } finally {
+        setBusyItemId(null);
       }
       return;
     }
 
     if (isOwnerOrAdmin) {
-      if (item.isFromDb && isSupabaseConfigured) {
-        await supabase.from('alerts').delete().eq('id', item.id);
-        setDbItems((prev) => prev.filter((d) => d.id !== item.id));
-      } else {
-        saveLocalOverride(item.id, { deleted: true });
+      setBusyItemId(item.id);
+      try {
+        if (item.isFromDb && isSupabaseConfigured) {
+          const { error } = await supabase.from('alerts').delete().eq('id', item.id);
+          if (error) throw error;
+          setDbItems((prev) => prev.filter((d) => d.id !== item.id));
+        } else {
+          saveLocalOverride(item.id, { deleted: true });
+        }
+        showToast('🗑️ Alerta eliminada.');
+      } catch (err) {
+        logClientError({ scope: 'mapa.delete_alert', error: err, route: '/', userId: user?.id });
+        showToast(toFriendlyErrorMessage(err, 'No se pudo eliminar la alerta.'));
+      } finally {
+        setBusyItemId(null);
       }
       return;
     }
 
     // Voto comunitario "Ya se fue" (con 2 votos en controles/lluvia o 3 en obra, desaparece)
     if (dismissedByMe[item.id]) return;
-    const nextDismiss = (item.dismissVotes || 0) + 1;
+    const prevDismiss = item.dismissVotes || 0;
+    const nextDismiss = prevDismiss + 1;
+    setBusyItemId(item.id);
     setDismissedByMe((prev) => ({ ...prev, [item.id]: true }));
     saveLocalOverride(item.id, { dismissVotes: nextDismiss });
 
-    if (item.isFromDb && isSupabaseConfigured) {
-      const updatedExtra = {
-        subType: item.subType,
-        expiresAt: item.expiresAt,
-        dismissVotes: nextDismiss,
-      };
-      await supabase
-        .from('alerts')
-        .update({ extra: JSON.stringify(updatedExtra) })
-        .eq('id', item.id);
+    try {
+      if (item.isFromDb && isSupabaseConfigured) {
+        const { data: freshRow, error: readErr } = await supabase
+          .from('alerts')
+          .select('extra')
+          .eq('id', item.id)
+          .maybeSingle();
+        if (readErr) throw readErr;
+
+        const freshExtra = parseExtraJson(freshRow?.extra);
+        const syncedDismiss = (freshExtra.dismissVotes ?? prevDismiss) + 1;
+        const updatedExtra = {
+          ...freshExtra,
+          subType: item.subType,
+          expiresAt: freshExtra.expiresAt ?? item.expiresAt,
+          dismissVotes: syncedDismiss,
+        };
+        const { error } = await supabase
+          .from('alerts')
+          .update({ extra: JSON.stringify(updatedExtra) })
+          .eq('id', item.id);
+        if (error) throw error;
+        saveLocalOverride(item.id, { dismissVotes: syncedDismiss });
+      }
+    } catch (err) {
+      setDismissedByMe((prev) => ({ ...prev, [item.id]: false }));
+      saveLocalOverride(item.id, { dismissVotes: prevDismiss });
+      logClientError({ scope: 'mapa.dismiss_alert', error: err, route: '/', userId: user?.id });
+      showToast(toFriendlyErrorMessage(err, 'No se pudo registrar tu voto.'));
+    } finally {
+      setBusyItemId(null);
     }
   };
 
   // Agregar nueva experiencia / comentario estadístico en una dirección de Clientes
   const handleAddClientComment = async (item) => {
-    if (!canUseCadeteTools || !user) return;
-    const text = newCommentText.trim();
+    if (!canUseCadeteTools || !user || busyItemId === item.id) return;
+    const text = newCommentText.trim().slice(0, 280);
     if (!text) return;
 
-    const riderName = profile?.full_name || user.email?.split('@')[0] || 'Cadete Verificado';
-    const nextComments = [
-      ...(item.comments || []),
-      {
-        id: `c-${Date.now()}`,
-        author: `${riderName} (${profile?.vehicle || 'Moto'})`,
-        date: new Date().toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' }),
-        text,
-      },
-    ];
-    const nextReports = (item.reportsCount || item.confirmCount || 1) + 1;
+    setBusyItemId(item.id);
+    const riderName = (profile?.full_name || user.email?.split('@')[0] || 'Cadete Verificado').slice(0, 60);
+    const newCommentObj = {
+      id: `c-${Date.now()}`,
+      author: `${riderName} (${profile?.vehicle || 'Moto'})`,
+      date: new Date().toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' }),
+      text,
+    };
 
-    saveLocalOverride(item.id, {
-      comments: nextComments,
-      reportsCount: nextReports,
-      confirmCount: nextReports,
-    });
+    try {
+      let nextComments = [...(item.comments || []), newCommentObj];
+      let nextReports = (item.reportsCount || item.confirmCount || 1) + 1;
 
-    if (item.isFromDb && isSupabaseConfigured) {
-      const updatedExtra = {
-        subType: 'cliente_historial',
-        tag: item.tag,
-        reportsCount: nextReports,
+      if (item.isFromDb && isSupabaseConfigured) {
+        const { data: freshRow, error: readErr } = await supabase
+          .from('alerts')
+          .select('confirm_count, extra')
+          .eq('id', item.id)
+          .maybeSingle();
+        if (readErr) throw readErr;
+
+        const freshExtra = parseExtraJson(freshRow?.extra);
+        const freshComments = Array.isArray(freshExtra.comments)
+          ? freshExtra.comments
+          : item.comments || [];
+        nextComments = [...freshComments, newCommentObj];
+        nextReports = (freshRow?.confirm_count ?? freshExtra.reportsCount ?? item.reportsCount ?? 1) + 1;
+
+        const updatedExtra = {
+          ...freshExtra,
+          subType: 'cliente_historial',
+          tag: freshExtra.tag || item.tag,
+          reportsCount: nextReports,
+          comments: nextComments,
+          expiresAt: null,
+        };
+        const { error } = await supabase
+          .from('alerts')
+          .update({
+            confirm_count: nextReports,
+            extra: JSON.stringify(updatedExtra),
+          })
+          .eq('id', item.id);
+        if (error) throw error;
+      }
+
+      saveLocalOverride(item.id, {
         comments: nextComments,
-        expiresAt: null,
-      };
-      await supabase
-        .from('alerts')
-        .update({
-          confirm_count: nextReports,
-          extra: JSON.stringify(updatedExtra),
-        })
-        .eq('id', item.id);
-    }
+        reportsCount: nextReports,
+        confirmCount: nextReports,
+      });
 
-    setNewCommentText('');
-    setCommentingItemId(null);
+      setNewCommentText('');
+      setCommentingItemId(null);
+      showToast('💬 Nota sumada al historial.');
+    } catch (err) {
+      logClientError({ scope: 'mapa.client_comment', error: err, route: '/', userId: user?.id });
+      showToast(toFriendlyErrorMessage(err, 'No se pudo guardar la nota.'));
+    } finally {
+      setBusyItemId(null);
+    }
   };
 
   // Captura la ubicación GPS real del delivery (alta precisión + reintento bajo techo + dirección por Nominatim)
@@ -1326,11 +1462,11 @@ export default function MapaPage() {
         navigator.geolocation.getCurrentPosition(resolve, reject, options);
       });
 
-    return getPos({ enableHighAccuracy: true, maximumAge: 0, timeout: 10000 })
+    return getPos({ enableHighAccuracy: true, maximumAge: 0, timeout: 6500 })
       .catch((err) => {
         // Si falla alta precisión bajo techo o tarda demasiado (code 2 o 3), reintenta por red/Wi-Fi
         if (err && (err.code === 2 || err.code === 3)) {
-          return getPos({ enableHighAccuracy: false, maximumAge: 60000, timeout: 8000 });
+          return getPos({ enableHighAccuracy: false, maximumAge: 60000, timeout: 5000 });
         }
         throw err;
       })
@@ -1345,7 +1481,7 @@ export default function MapaPage() {
         setGpsErrorMsg('');
         setSelectedSubzoneCoords([nextCoords.lat, nextCoords.lng]);
 
-        const addrText = await resolveReverseAddress(nextCoords.lat, nextCoords.lng);
+        const addrText = await resolveReverseAddress(nextCoords.lat, nextCoords.lng, 2000);
         if (addrText) setSosAddress(addrText);
         return { coords: nextCoords, address: addrText };
       })
@@ -1412,11 +1548,14 @@ export default function MapaPage() {
     if (!canUseCadeteTools || !user) return;
     setSendingSos(true);
 
-    // Si todavía no había terminado de capturar el GPS real, lo espera antes de emitir
+    // Si todavía no había terminado de capturar el GPS real, espera máx. 4s para no demorar la emergencia
     let resolvedCoords = sosCoords;
     let resolvedAddress = sosAddress;
     if (!resolvedCoords) {
-      const gpsRes = await requestRealGpsLocation();
+      const gpsRes = await Promise.race([
+        requestRealGpsLocation(),
+        new Promise((resolve) => setTimeout(() => resolve(null), 4000)),
+      ]);
       if (gpsRes?.coords) {
         resolvedCoords = gpsRes.coords;
         resolvedAddress = gpsRes.address || resolvedAddress;
@@ -1547,8 +1686,10 @@ export default function MapaPage() {
       setIsSosModalOpen(false);
       setActiveLayer('sos');
       setSelectedSubzoneCoords([finalLat, finalLng]);
+      showToast('🚨 Alerta SOS enviada a los compañeros.');
     } catch (err) {
-      alert(`No se pudo emitir la alerta SOS: ${err.message}`);
+      logClientError({ scope: 'mapa.emit_sos', error: err, route: '/', userId: user?.id });
+      showToast(toFriendlyErrorMessage(err, 'No se pudo emitir la alerta SOS. Reintentá ahora.'));
     } finally {
       setSendingSos(false);
     }
@@ -1556,41 +1697,79 @@ export default function MapaPage() {
 
   // Compañero toca "🤝 Voy en camino" en un SOS activo
   const handleOfferSosHelp = async (sosItem) => {
-    if (!canUseCadeteTools || !user) return;
+    if (!canUseCadeteTools || !user || busyItemId === sosItem.id) return;
     const helperName = profile?.full_name || user.email?.split('@')[0] || 'Compañero';
     const currentHelpers = Array.isArray(sosItem.helpers) ? sosItem.helpers : [];
     if (currentHelpers.includes(helperName)) return;
 
-    const nextHelpers = [...currentHelpers, helperName];
-    saveLocalOverride(sosItem.id, { helpers: nextHelpers });
+    setBusyItemId(sosItem.id);
+    let nextHelpers = [...currentHelpers, helperName];
+    let nextConfirm = (sosItem.confirmCount || 1) + 1;
+    saveLocalOverride(sosItem.id, { helpers: nextHelpers, confirmCount: nextConfirm });
 
-    if (sosItem.isFromDb && isSupabaseConfigured) {
-      const updatedExtra = {
-        subType: 'sos',
-        urgency: sosItem.urgency,
-        phone: sosItem.phone,
-        eventTime: sosItem.time,
-        helpers: nextHelpers,
-        expiresAt: sosItem.expiresAt,
-      };
-      await supabase
-        .from('alerts')
-        .update({
-          confirm_count: (sosItem.confirmCount || 1) + 1,
-          extra: JSON.stringify(updatedExtra),
-        })
-        .eq('id', sosItem.id);
+    try {
+      if (sosItem.isFromDb && isSupabaseConfigured) {
+        const { data: freshRow, error: readErr } = await supabase
+          .from('alerts')
+          .select('confirm_count, extra')
+          .eq('id', sosItem.id)
+          .maybeSingle();
+        if (readErr) throw readErr;
+
+        const freshParsed = freshRow ? parseSosAlertRow({ ...sosItem, ...freshRow }) : sosItem;
+        const freshHelpers = Array.isArray(freshParsed?.helpers)
+          ? freshParsed.helpers
+          : currentHelpers;
+        nextHelpers = freshHelpers.includes(helperName)
+          ? freshHelpers
+          : [...freshHelpers, helperName];
+        nextConfirm = (freshRow?.confirm_count ?? sosItem.confirmCount ?? 1) + 1;
+
+        const updatedExtra = buildUpdatedSosExtra(freshParsed || sosItem, {
+          helpers: nextHelpers,
+        });
+        const { error } = await supabase
+          .from('alerts')
+          .update({
+            confirm_count: nextConfirm,
+            extra: JSON.stringify(updatedExtra),
+          })
+          .eq('id', sosItem.id);
+        if (error) throw error;
+        saveLocalOverride(sosItem.id, { helpers: nextHelpers, confirmCount: nextConfirm });
+      }
+      showToast('🤝 Avisado al compañero que vas en camino.');
+    } catch (err) {
+      saveLocalOverride(sosItem.id, {
+        helpers: currentHelpers,
+        confirmCount: sosItem.confirmCount || 1,
+      });
+      logClientError({ scope: 'mapa.sos_help', error: err, route: '/', userId: user?.id });
+      showToast(toFriendlyErrorMessage(err, 'No se pudo registrar tu ayuda.'));
+    } finally {
+      setBusyItemId(null);
     }
   };
 
   const handleCloseSosResolved = async (sosItem) => {
-    if (!user) return;
+    if (!user || busyItemId === sosItem.id) return;
     if (sosItem.user_id !== user.id && !isAdmin) return;
-    if (sosItem.isFromDb && isSupabaseConfigured) {
-      await supabase.from('alerts').delete().eq('id', sosItem.id);
-      setDbItems((prev) => prev.filter((d) => d.id !== sosItem.id));
-    } else {
-      saveLocalOverride(sosItem.id, { deleted: true });
+    setBusyItemId(sosItem.id);
+    try {
+      if (sosItem.isFromDb && isSupabaseConfigured) {
+        const { error } = await supabase.from('alerts').delete().eq('id', sosItem.id);
+        if (error) throw error;
+        setDbItems((prev) => prev.filter((d) => d.id !== sosItem.id));
+      } else {
+        saveLocalOverride(sosItem.id, { deleted: true });
+      }
+      window.dispatchEvent(new CustomEvent('comuna-sos-resolved', { detail: { id: sosItem.id } }));
+      showToast('✅ Alerta SOS cerrada.');
+    } catch (err) {
+      logClientError({ scope: 'mapa.close_sos', error: err, route: '/', userId: user?.id });
+      showToast(toFriendlyErrorMessage(err, 'No se pudo cerrar la alerta SOS.'));
+    } finally {
+      setBusyItemId(null);
     }
   };
 
@@ -2125,7 +2304,7 @@ export default function MapaPage() {
                     <div className="grid grid-cols-2 gap-2">
                       {item.phone ? (
                         <a
-                          href={`tel:${item.phone}`}
+                          href={`tel:+${item.phone.replace(/\D/g, '')}`}
                           className="h-9 rounded-full bg-tertiary text-on-tertiary font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 active:scale-95"
                         >
                           <span className="material-symbols-outlined text-sm">call</span>
@@ -2179,6 +2358,7 @@ export default function MapaPage() {
                       <div className="flex gap-1.5 pt-1">
                         <input
                           type="text"
+                          maxLength={280}
                           value={newCommentText}
                           onChange={(e) => setNewCommentText(e.target.value)}
                           placeholder="Ej: Atiende en portón gris, responde al 388..."
@@ -2186,8 +2366,9 @@ export default function MapaPage() {
                         />
                         <button
                           type="button"
+                          disabled={busyItemId === item.id}
                           onClick={() => handleAddClientComment(item)}
-                          className="px-3 h-9 rounded-lg bg-indigo-600 text-white font-label-sm text-label-sm font-bold active:scale-95"
+                          className="px-3 h-9 rounded-lg bg-indigo-600 text-white font-label-sm text-label-sm font-bold active:scale-95 disabled:opacity-50"
                         >
                           Guardar
                         </button>
@@ -2221,8 +2402,9 @@ export default function MapaPage() {
                     <div className="grid grid-cols-2 gap-1.5">
                       <button
                         type="button"
+                        disabled={busyItemId === item.id}
                         onClick={() => handleOfferSosHelp(item)}
-                        className="h-9 rounded-full bg-error text-on-error font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 active:scale-95"
+                        className="h-9 rounded-full bg-error text-on-error font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 active:scale-95 disabled:opacity-60"
                       >
                         <span className="material-symbols-outlined text-sm">handshake</span>
                         Voy en camino ({item.helpers?.length || 0})
@@ -2276,8 +2458,9 @@ export default function MapaPage() {
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
+                        disabled={busyItemId === item.id}
                         onClick={() => handleConfirmStillThere(item)}
-                        className={`px-3 py-1 rounded-full font-label-sm text-label-sm font-bold flex items-center gap-1 active:scale-95 transition-all ${isConfirmed
+                        className={`px-3 py-1 rounded-full font-label-sm text-label-sm font-bold flex items-center gap-1 active:scale-95 transition-all disabled:opacity-60 ${isConfirmed
                             ? 'bg-primary text-on-primary'
                             : 'bg-surface-container-low text-primary hover:bg-primary/10'
                           }`}
@@ -2288,8 +2471,9 @@ export default function MapaPage() {
 
                       <button
                         type="button"
+                        disabled={busyItemId === item.id}
                         onClick={() => handleDismissOrDelete(item)}
-                        className={`px-2.5 py-1 rounded-full font-label-sm text-label-sm font-bold flex items-center gap-1 active:scale-95 ${isDismissed
+                        className={`px-2.5 py-1 rounded-full font-label-sm text-label-sm font-bold flex items-center gap-1 active:scale-95 disabled:opacity-60 ${isDismissed
                             ? 'bg-error-container text-on-error-container'
                             : 'bg-surface-container-low text-secondary hover:bg-surface-container'
                           }`}
@@ -2435,6 +2619,7 @@ export default function MapaPage() {
                 {reportClientTag === '✏️ Otro' && (
                   <input
                     type="text"
+                    maxLength={80}
                     value={customClientTag}
                     onChange={(e) => setCustomClientTag(e.target.value)}
                     placeholder="Escribí el motivo (Ej: Perro suelto, portón trabado, paga tarde...)"
@@ -2447,6 +2632,7 @@ export default function MapaPage() {
             <div className="space-y-2 pt-1">
               <input
                 type="text"
+                maxLength={150}
                 value={reportTitle}
                 onChange={(e) => setReportTitle(e.target.value)}
                 placeholder={
@@ -2460,6 +2646,7 @@ export default function MapaPage() {
               />
               <textarea
                 rows={2}
+                maxLength={1000}
                 value={reportDesc}
                 onChange={(e) => setReportDesc(e.target.value)}
                 placeholder={
@@ -2476,6 +2663,7 @@ export default function MapaPage() {
                 <div className="grid grid-cols-2 gap-2">
                   <input
                     type="text"
+                    maxLength={60}
                     value={reportHours}
                     onChange={(e) => setReportHours(e.target.value)}
                     placeholder="Horario (Ej: 24hs)"
@@ -2483,6 +2671,7 @@ export default function MapaPage() {
                   />
                   <input
                     type="tel"
+                    maxLength={28}
                     value={reportPhone}
                     onChange={(e) => setReportPhone(e.target.value)}
                     placeholder="Tel (+549388...)"
@@ -2735,6 +2924,7 @@ export default function MapaPage() {
                       </div>
                       <input
                         type="tel"
+                        maxLength={28}
                         value={sosPhone}
                         onChange={(e) => setSosPhone(e.target.value)}
                         onBlur={() => setSosPhone((prev) => formatArPhone(prev))}
@@ -2746,6 +2936,7 @@ export default function MapaPage() {
 
                   <input
                     type="text"
+                    maxLength={200}
                     value={sosNote}
                     onChange={(e) => setSosNote(e.target.value)}
                     placeholder="Referencia rápida (Ej: Esquina YPF, estoy bien / necesito inflador)"
@@ -2766,6 +2957,20 @@ export default function MapaPage() {
               </>
             )}
           </div>
+        </div>
+      )}
+
+      {/* Toast Feedback en Mapa */}
+      {toastMessage && (
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[150] w-[92%] max-w-sm bg-on-surface text-surface px-4 py-2.5 rounded-2xl shadow-xl font-body-sm text-body-sm font-semibold flex items-center justify-between gap-2">
+          <span>{toastMessage}</span>
+          <button
+            type="button"
+            onClick={() => setToastMessage(null)}
+            className="text-surface/70 hover:text-surface flex-shrink-0"
+          >
+            <span className="material-symbols-outlined text-base">close</span>
+          </button>
         </div>
       )}
     </div>

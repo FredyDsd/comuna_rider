@@ -10,6 +10,7 @@ import {
   markSosIdAsSeen,
   buildSosShareWhatsappUrl,
 } from '../lib/sosUtils';
+import { useModalBackHandler } from '../lib/useModalBackHandler';
 
 const SOS_STORAGE_KEY = 'comuna_rider_sos_pos_v1';
 const SOS_BTN_SIZE = 48; // w-12 h-12
@@ -190,12 +191,14 @@ export default function Layout() {
     };
   }, [canUseCadeteTools, checkLatestUnseenSos]);
 
-  const handleCloseSosModal = () => {
+  const handleCloseSosModal = useCallback(() => {
     if (activeSosModal?.id) {
       markSosIdAsSeen(activeSosModal.id);
     }
     setActiveSosModal(null);
-  };
+  }, [activeSosModal?.id]);
+
+  useModalBackHandler(Boolean(canUseCadeteTools && activeSosModal), handleCloseSosModal);
 
   const triggerOpenSos = useCallback(() => {
     if (isMapRoute) {

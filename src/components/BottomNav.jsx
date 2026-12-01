@@ -17,7 +17,7 @@ export default function BottomNav() {
           to: '/turnos',
           label: 'Turnos',
           icon: 'calendar_clock',
-          badge: '3',
+          badge: null,
         },
         {
           to: '/novedades',
