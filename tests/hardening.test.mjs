@@ -12,6 +12,15 @@ import {
 } from '../api/noticias.js';
 import { parseSosAlertRow, buildUpdatedSosExtra } from '../src/lib/sosUtils.js';
 import { toFriendlyErrorMessage, fetchWithTimeout } from '../src/lib/errorUtils.js';
+import {
+  calculateDistanceMeters,
+  normalizePhoneDigits,
+  findPotentialDuplicates,
+  isMissingRelationError,
+  getPlaceEditRemainingMinutes,
+  canUserEditPlace,
+  canUserDeletePlace,
+} from '../src/lib/placeMatchUtils.js';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const readRepoFile = (relPath) => fs.readFileSync(path.join(ROOT_DIR, relPath), 'utf8');
@@ -94,6 +103,20 @@ test('SQL schema y migración endurecen RLS, triggers anti-escalada e índices',
     assert.doesNotMatch(sql, /create policy "Perfiles visibles para todos"\s+on public\.profiles for select\s+using \(true\)/i);
     assert.doesNotMatch(sql, /create policy "Turnos visibles para todos"\s+on public\.shifts for select\s+using \(true\)/i);
     assert.doesNotMatch(sql, /create policy "Directorio y mercado visible para todos"\s+on public\.directory_items for select\s+using \(true\)/i);
+  }
+
+  for (const mapSqlPath of ['supabase/schema.sql', 'supabase/migration_map_places.sql']) {
+    const mapSql = readRepoFile(mapSqlPath);
+    assert.match(mapSql, /create table if not exists public\.map_places/i);
+    assert.match(mapSql, /create table if not exists public\.map_place_notes/i);
+    assert.match(mapSql, /\bimage_url\s+text\b/i);
+    assert.match(mapSql, /chk_map_places_image_safe/i);
+    assert.match(mapSql, /create or replace function public\.enforce_map_place_update_security\(\)/i);
+    assert.match(mapSql, /create or replace function public\.sync_map_place_on_note_insert\(\)/i);
+    assert.match(mapSql, /place_type in \('negocio', 'cliente'\)\s+and public\.current_user_is_cadete\(\)/i);
+    assert.match(mapSql, /interval '15 minutes'/i);
+    assert.match(mapSql, /Autor edita dentro de 15 min o admin edita/);
+    assert.match(mapSql, /Autor borra negocio en 15 min o admin borra/);
   }
 });
 
@@ -203,6 +226,128 @@ test('PWA, iOS, ErrorBoundary y code-splitting configurados correctamente', () =
   const main = readRepoFile('src/main.jsx');
   assert.match(main, /ErrorBoundary/);
   assert.match(main, /vite:preloadError/);
+});
+
+test('placeMatchUtils: detecta duplicados por cercanía, teléfono y nombre sin tildes', () => {
+  const existing = [
+    {
+      id: 'neg-1',
+      title: 'Rotisería Don José',
+      phone: '+54 9 388 412-3456',
+      lat: -24.1858,
+      lng: -65.2995,
+    },
+    {
+      id: 'neg-2',
+      title: 'Farmacia Central',
+      phone: '3885001122',
+      lat: -24.2365,
+      lng: -65.261,
+    },
+  ];
+
+  // Distancia Haversine muy cercana (~22m)
+  const dist = calculateDistanceMeters(-24.1858, -65.2995, -24.186, -65.2995);
+  assert.ok(dist > 15 && dist < 35);
+
+  // Equivalencia de formatos telefónicos argentinos
+  assert.equal(normalizePhoneDigits('+54 9 388 412-3456'), '3884123456');
+  assert.equal(normalizePhoneDigits('03884123456'), '3884123456');
+  assert.equal(normalizePhoneDigits('388 412-3456'), '3884123456');
+
+  // Coincidencia por cercanía <= 75m aunque no coincida el título
+  const nearby = findPotentialDuplicates(existing, {
+    lat: -24.186,
+    lng: -65.2995,
+    title: 'Local Nuevo',
+    radiusMeters: 75,
+  });
+  assert.equal(nearby.length, 1);
+  assert.equal(nearby[0].item.id, 'neg-1');
+  assert.ok(nearby[0].matchedBy.includes('cerca'));
+
+  // Coincidencia por teléfono equivalente aunque esté lejos
+  const byPhone = findPotentialDuplicates(existing, {
+    lat: -24.21,
+    lng: -65.28,
+    phone: '0388-4123456',
+  });
+  assert.equal(byPhone.length, 1);
+  assert.equal(byPhone[0].item.id, 'neg-1');
+  assert.ok(byPhone[0].matchedBy.includes('telefono'));
+
+  // Coincidencia por nombre sin tildes
+  const byName = findPotentialDuplicates(existing, {
+    lat: -24.21,
+    lng: -65.28,
+    title: 'rotiseria don jose',
+  });
+  assert.equal(byName.length, 1);
+  assert.equal(byName[0].item.id, 'neg-1');
+  assert.ok(byName[0].matchedBy.includes('nombre'));
+
+  // Lugar lejano y distinto no coincide
+  const none = findPotentialDuplicates(existing, {
+    lat: -24.21,
+    lng: -65.28,
+    title: 'Kiosco del Parque',
+    phone: '3884999999',
+  });
+  assert.equal(none.length, 0);
+
+  // Detección de tabla faltante o esquema sin migrar
+  assert.equal(isMissingRelationError({ code: '42P01' }), true);
+  assert.equal(isMissingRelationError({ code: 'PGRST205' }), true);
+  assert.equal(
+    isMissingRelationError({ message: "Could not find the table 'public.map_places' in the schema cache" }),
+    true
+  );
+  assert.equal(isMissingRelationError({ code: '42501', message: 'permission denied' }), false);
+  assert.equal(isMissingRelationError(null), false);
+
+  // Ventana de 15 minutos para editar/borrar negocios por el autor; luego solo Admin
+  const baseMs = 1_700_000_000_000;
+  const negocioItem = {
+    id: 'neg-1',
+    layer: 'negocios',
+    user_id: 'rider-1',
+    createdAtMs: baseMs,
+  };
+  assert.equal(getPlaceEditRemainingMinutes(negocioItem, baseMs + 5 * 60 * 1000), 10);
+  assert.equal(getPlaceEditRemainingMinutes(negocioItem, baseMs + 16 * 60 * 1000), 0);
+
+  assert.equal(
+    canUserEditPlace(negocioItem, {
+      userId: 'rider-1',
+      isAdmin: false,
+      nowMs: baseMs + 5 * 60 * 1000,
+    }),
+    true
+  );
+  assert.equal(
+    canUserDeletePlace(negocioItem, {
+      userId: 'rider-1',
+      isAdmin: false,
+      nowMs: baseMs + 16 * 60 * 1000,
+    }),
+    false
+  );
+  assert.equal(
+    canUserEditPlace(negocioItem, {
+      userId: 'rider-2',
+      isAdmin: false,
+      nowMs: baseMs + 2 * 60 * 1000,
+    }),
+    false
+  );
+  assert.equal(
+    canUserEditPlace(negocioItem, {
+      userId: 'admin-1',
+      isAdmin: true,
+      nowMs: baseMs + 60 * 60 * 1000,
+    }),
+    true
+  );
 });
 
 

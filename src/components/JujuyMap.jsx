@@ -84,7 +84,31 @@ export const JUJUY_ZONES_COORDS = {
   'Nueva Terminal': [-24.2145, -65.2755],
 };
 
-function createPinIcon(type = 'critical', isTemp = false) {
+function isSafePinImageUrl(url) {
+  return (
+    typeof url === 'string' &&
+    (url.startsWith('https://') ||
+      url.startsWith('data:image/jpeg;base64,') ||
+      url.startsWith('data:image/webp;base64,'))
+  );
+}
+
+function createPinIcon(type = 'critical', isTemp = false, imageUrl = '') {
+  if (!isTemp && type === 'negocios' && isSafePinImageUrl(imageUrl)) {
+    return L.divIcon({
+      className: 'custom-jujuy-pin',
+      html: `<div style="width:42px;height:48px;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;filter:drop-shadow(0 4px 8px rgba(15,23,42,0.38));">
+          <div style="width:40px;height:40px;border-radius:12px;border:2.5px solid #005A7D;box-shadow:0 0 0 2px #ffffff;overflow:hidden;background:#E0F2FE;">
+            <img src="${escapeHtml(imageUrl)}" alt="Foto del negocio" style="width:100%;height:100%;object-fit:cover;display:block;" />
+          </div>
+          <div style="width:0;height:0;border-left:6px solid transparent;border-right:6px solid transparent;border-top:7px solid #005A7D;margin-top:-1px;"></div>
+        </div>`,
+      iconSize: [42, 48],
+      iconAnchor: [21, 48],
+      popupAnchor: [0, -46],
+    });
+  }
+
   const colors = {
     critical: '#ea0029',
     controles: '#ea0029',
@@ -92,6 +116,7 @@ function createPinIcon(type = 'critical', isTemp = false) {
     weather: '#0284c7',
     calles: '#0284c7',
     gomerias: '#00b67a',
+    negocios: '#005A7D',
     clientes: '#7c3aed',
     security: '#4f46e5',
     sos: '#dc2626',
@@ -106,6 +131,8 @@ function createPinIcon(type = 'critical', isTemp = false) {
     ? '🚧'
     : type === 'gomerias'
     ? '🔧'
+    : type === 'negocios'
+    ? '🏪'
     : type === 'clientes'
     ? '📋'
     : type === 'warning'
@@ -119,25 +146,12 @@ function createPinIcon(type = 'critical', isTemp = false) {
   return L.divIcon({
     className: 'custom-jujuy-pin',
     html: isTemp
-      ? `<div style="width:90px;height:54px;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;cursor:grab;">
-          <div style="background:#151c27;color:#fff;font-family:'Plus Jakarta Sans',sans-serif;font-size:9px;font-weight:800;line-height:11px;padding:1px 6px;border-radius:999px;white-space:nowrap;margin-bottom:2px;box-shadow:0 2px 4px rgba(0,0,0,0.3);">
-            Arrastrar
-          </div>
-          <div style="
-            width: 24px;
-            height: 24px;
-            border-radius: 9999px;
-            background: #ea0029;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            border: 2px solid #ffffff;
-            box-shadow: 0 3px 8px rgba(234,0,41,0.45);
-          ">
+      ? `<div style="width:36px;height:42px;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;cursor:grab;filter:drop-shadow(0 3px 6px rgba(0,0,0,0.35));">
+          <div style="width:24px;height:24px;border-radius:9999px;background:#ef4444;border:3px solid #ffffff;display:flex;align-items:center;justify-content:center;">
             <div style="width:6px;height:6px;border-radius:9999px;background:#ffffff;"></div>
           </div>
-          <div style="width:2px;height:10px;background:#151c27;"></div>
-          <div style="width:6px;height:6px;border-radius:9999px;background:#ea0029;border:1.5px solid #151c27;box-shadow:0 1px 3px rgba(0,0,0,0.4);"></div>
+          <div style="width:2.5px;height:10px;background:#ef4444;border-radius:0 0 2px 2px;margin-top:-1px;"></div>
+          <div style="width:6px;height:6px;border-radius:9999px;background:rgba(15,23,42,0.35);margin-top:-2px;"></div>
         </div>`
       : `<div style="
           width: ${isSos ? '40px' : '36px'};
@@ -156,9 +170,9 @@ function createPinIcon(type = 'critical', isTemp = false) {
               : '0 4px 10px rgba(0,0,0,0.32)'
           };
         ">${emoji}</div>`,
-    iconSize: isTemp ? [90, 54] : isSos ? [40, 40] : [36, 36],
-    iconAnchor: isTemp ? [45, 52] : isSos ? [20, 40] : [18, 36],
-    popupAnchor: isTemp ? [0, -52] : [0, -34],
+    iconSize: isTemp ? [36, 42] : isSos ? [40, 40] : [36, 36],
+    iconAnchor: isTemp ? [18, 40] : isSos ? [20, 40] : [18, 36],
+    popupAnchor: isTemp ? [0, -40] : [0, -34],
   });
 }
 
@@ -175,6 +189,8 @@ function buildPinPopupHtml(item) {
   const badgeColor =
     item.type === 'gomerias'
       ? '#00b67a'
+      : item.type === 'negocios'
+      ? '#005A7D'
       : item.type === 'clientes'
       ? '#7c3aed'
       : item.type === 'calles' || item.type === 'weather'
@@ -197,6 +213,33 @@ function buildPinPopupHtml(item) {
                 `${item.title} ${item.address || ''} Jujuy`
               )}" target="_blank" rel="noopener noreferrer" style="font-size: 11px; font-weight: 800; color: #0284c7; text-decoration: none;">🗺️ Maps</a>
             </div>`
+          : ''
+      }
+    </div>`;
+  }
+
+  if (item.type === 'negocios') {
+    const lastComment =
+      Array.isArray(item.comments) && item.comments.length > 0
+        ? item.comments[item.comments.length - 1]
+        : null;
+    const cleanDigits = (item.phone || '').replace(/\D/g, '');
+    const safeTel = cleanDigits ? `+${cleanDigits}` : '';
+    const photoHtml = isSafePinImageUrl(item.imageUrl)
+      ? `<img src="${escapeHtml(item.imageUrl)}" alt="${escapeHtml(item.title)}" style="width:100%;max-height:110px;object-fit:cover;border-radius:10px;margin-top:6px;display:block;" />`
+      : '';
+    return `<div style="font-family: 'Plus Jakarta Sans', sans-serif; min-width: 195px; max-width: 240px;">
+      <div style="font-size: 10px; font-weight: 800; color: ${badgeColor}; text-transform: uppercase;">${escapeHtml(item.badge || '🏪 Local / Negocio')} • ${item.reportsCount ?? item.confirmCount ?? 1} reportes</div>
+      <div style="font-size: 13px; font-weight: 800; color: #151c27; margin-top: 2px;">${escapeHtml(item.title)}</div>
+      ${photoHtml}
+      <div style="font-size: 11px; color: #575e70; margin-top: 4px;">${
+        lastComment
+          ? `<strong>${escapeHtml(lastComment.author)}:</strong> ${escapeHtml(lastComment.text)}`
+          : escapeHtml(item.desc || 'Local registrado por delivery.')
+      }</div>
+      ${
+        safeTel
+          ? `<div style="margin-top: 6px;"><a href="tel:${safeTel}" style="font-size: 11px; font-weight: 800; color: #005A7D; text-decoration: none;">📞 Llamar (${escapeHtml(item.phone)})</a></div>`
           : ''
       }
     </div>`;
@@ -245,6 +288,7 @@ export default function JujuyMap({
   userGpsCoords = null,
   alerts = [],
   isPlacingPin = false,
+  placingBottomOffset = 140,
   onPinPlaced,
   onCancelPlacing,
   onSelectPin,
@@ -281,9 +325,10 @@ export default function JujuyMap({
       zoomControl: false, // Usamos controles flotantes propios estilo PedidosYa para no chocar con el HUD superior
     });
 
-    // Solo descarga tiles dentro del área operativa de Gran Jujuy (+10 km de margen)
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; OpenStreetMap',
+    // Solo descarga tiles dentro del área operativa de Gran Jujuy (+10 km de margen) — CartoDB Voyager (limpio para delivery)
+    L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+      attribution: '&copy; OpenStreetMap &copy; CARTO',
+      subdomains: 'abcd',
       minZoom: 11,
       maxZoom: 18,
       bounds: GRAN_JUJUY_BOUNDS,
@@ -379,7 +424,7 @@ export default function JujuyMap({
       if (typeof a.lat !== 'number' || typeof a.lng !== 'number') return;
       const pinType = a.mapPinType || a.type || 'critical';
       const marker = L.marker([a.lat, a.lng], {
-        icon: createPinIcon(pinType, false),
+        icon: createPinIcon(pinType, false, a.imageUrl),
       });
 
       marker.bindPopup(buildPinPopupHtml(a));
@@ -393,7 +438,7 @@ export default function JujuyMap({
     });
   }, [alerts]);
 
-  // Modo colocar alerta: habilita el pin arrastrable en el centro del mapa
+  // Modo colocar alerta: habilita el pin arrastrable y tocable libremente en el mapa
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map) return;
@@ -403,27 +448,28 @@ export default function JujuyMap({
       tempMarkerRef.current = null;
     }
 
-    if (isPlacingPin) {
-      const center = map.getCenter();
-      const marker = L.marker([center.lat, center.lng], {
-        icon: createPinIcon('temp', true),
-        draggable: true,
-        autoPan: true,
-      }).addTo(map);
+    if (!isPlacingPin) return;
 
-      // Al terminar de arrastrar y soltar el pin en el mapa, abre el menú de opciones
-      marker.on('dragend', () => {
-        const pos = marker.getLatLng();
-        if (onPinPlacedRef.current) {
-          onPinPlacedRef.current({
-            lat: Number(pos.lat.toFixed(5)),
-            lng: Number(pos.lng.toFixed(5)),
-          });
-        }
-      });
+    const center = map.getCenter();
+    const marker = L.marker([center.lat, center.lng], {
+      icon: createPinIcon('temp', true),
+      draggable: true,
+      autoPan: true,
+    }).addTo(map);
 
-      tempMarkerRef.current = marker;
-    }
+    const handleMapClick = (e) => {
+      marker.setLatLng(e.latlng);
+    };
+    map.on('click', handleMapClick);
+    tempMarkerRef.current = marker;
+
+    return () => {
+      map.off('click', handleMapClick);
+      marker.remove();
+      if (tempMarkerRef.current === marker) {
+        tempMarkerRef.current = null;
+      }
+    };
   }, [isPlacingPin]);
 
   const handleConfirmCurrentCenterPin = () => {
@@ -488,36 +534,44 @@ export default function JujuyMap({
         </div>
       </div>
 
-      {/* Barra Flotante sobre el Mapa cuando se está arrastrando el pin para Agregar Alerta */}
+      {/* Botones modestos y sin marco (X cancelar / ✓ confirmar) centrados abajo */}
       {isPlacingPin && (
-        <div className="absolute top-3 left-3 right-3 z-[450] flex items-center justify-between gap-2 pointer-events-none animate-in fade-in duration-150">
-          <div className="pointer-events-auto w-full bg-inverse-surface/95 text-inverse-on-surface px-3.5 py-2.5 rounded-2xl shadow-xl flex items-center justify-between gap-2 border border-white/10">
-            <div className="min-w-0">
-              <span className="font-label-sm text-label-sm text-tertiary-fixed block uppercase font-extrabold">
-                📍 Arrastrá y soltá el pin al lugar exacto
-              </span>
-              <span className="font-body-sm text-body-sm text-inverse-on-surface/80 truncate block">
-                Al soltar el pin se abrirá el menú de opciones
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5 flex-shrink-0">
-              <button
-                type="button"
-                onClick={handleConfirmCurrentCenterPin}
-                className="px-3 py-1.5 rounded-full bg-primary-container text-on-primary-container font-label-sm text-label-sm font-extrabold shadow-sm active:scale-95 transition-transform"
-              >
-                Colocar Aquí
-              </button>
-              <button
-                type="button"
-                onClick={onCancelPlacing}
-                className="w-7 h-7 rounded-full bg-white/15 text-inverse-on-surface flex items-center justify-center active:scale-90"
-                title="Cancelar"
-              >
-                <span className="material-symbols-outlined text-sm">close</span>
-              </button>
-            </div>
-          </div>
+        <div
+          style={{ bottom: `${placingBottomOffset}px` }}
+          className="absolute left-1/2 -translate-x-1/2 z-[450] flex items-center gap-6 pointer-events-none animate-in fade-in duration-150"
+        >
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onCancelPlacing?.();
+            }}
+            aria-label="Cancelar ubicación del pin"
+            title="Cancelar"
+            style={{
+              filter:
+                'drop-shadow(0 1px 2px rgba(255,255,255,0.95)) drop-shadow(0 2px 6px rgba(15,23,42,0.45))',
+            }}
+            className="pointer-events-auto bg-transparent border-0 p-0 text-error hover:scale-110 active:scale-90 transition-transform flex items-center justify-center"
+          >
+            <span className="material-symbols-outlined text-[32px] leading-none font-bold">close</span>
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleConfirmCurrentCenterPin();
+            }}
+            aria-label="Aceptar ubicación del pin"
+            title="Confirmar ubicación"
+            style={{
+              filter:
+                'drop-shadow(0 1px 2px rgba(255,255,255,0.95)) drop-shadow(0 2px 6px rgba(15,23,42,0.45))',
+            }}
+            className="pointer-events-auto bg-transparent border-0 p-0 text-tertiary hover:scale-110 active:scale-90 transition-transform flex items-center justify-center"
+          >
+            <span className="material-symbols-outlined text-[34px] leading-none font-bold">check</span>
+          </button>
         </div>
       )}
     </div>

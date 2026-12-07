@@ -1,11 +1,18 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
-import { useAuth } from '../context/AuthContext';
+import { useAuth, compressAvatarFile } from '../context/AuthContext';
 import JujuyMap, { JUJUY_MACRO_ZONES, JUJUY_ZONES_COORDS } from '../components/JujuyMap';
 import { LAST_LOCAL_SOS_KEY, buildUpdatedSosExtra, parseSosAlertRow } from '../lib/sosUtils';
 import { fetchWithTimeout, toFriendlyErrorMessage, logClientError } from '../lib/errorUtils';
 import { useModalBackHandler } from '../lib/useModalBackHandler';
+import {
+  findPotentialDuplicates,
+  isMissingRelationError,
+  canUserEditPlace,
+  canUserDeletePlace,
+  getPlaceEditRemainingMinutes,
+} from '../lib/placeMatchUtils';
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -353,6 +360,7 @@ function getInitialSeeds() {
         ],
       },
     ],
+    negocios: [],
     sos: [],
   };
 }
@@ -484,6 +492,110 @@ const SOS_OPTIONS = [
   },
 ];
 
+/**
+ * Selector de foto del negocio con botón directo de cámara trasera y galería.
+ */
+function PlacePhotoPicker({ imageUrl, compressing, onSelectFile, onClear }) {
+  return (
+    <div className="flex flex-col gap-1">
+      <span className="font-label-md text-label-md text-on-surface">
+        Foto del local (opcional)
+      </span>
+      {imageUrl ? (
+        <div className="flex items-center gap-3 rounded-xl bg-surface-container border border-outline-variant/60 p-2">
+          <img
+            src={imageUrl}
+            alt="Vista previa del local"
+            className="w-14 h-14 rounded-lg object-cover border border-outline-variant/50 shrink-0"
+          />
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <label
+              className={`px-2.5 py-1.5 rounded-full bg-[#005A7D] text-white font-label-sm text-[11px] font-bold cursor-pointer inline-flex items-center gap-1 hover:opacity-95 ${
+                compressing ? 'opacity-60 pointer-events-none' : ''
+              }`}
+            >
+              <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                photo_camera
+              </span>
+              <span>Cámara</span>
+              <input
+                type="file"
+                accept="image/*"
+                capture="environment"
+                disabled={compressing}
+                onChange={onSelectFile}
+                className="hidden"
+              />
+            </label>
+            <label
+              className={`px-2.5 py-1.5 rounded-full bg-[#E0F2FE] text-[#005A7D] font-label-sm text-[11px] font-bold cursor-pointer inline-flex items-center gap-1 hover:bg-sky-200/70 ${
+                compressing ? 'opacity-60 pointer-events-none' : ''
+              }`}
+            >
+              <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                photo_library
+              </span>
+              <span>Galería</span>
+              <input
+                type="file"
+                accept="image/*"
+                disabled={compressing}
+                onChange={onSelectFile}
+                className="hidden"
+              />
+            </label>
+            <button
+              type="button"
+              onClick={onClear}
+              className="px-2.5 py-1.5 rounded-full bg-surface-container-highest text-secondary font-label-sm text-[11px] font-bold hover:text-error"
+            >
+              Quitar
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="grid grid-cols-2 gap-2">
+          <label
+            className={`flex items-center justify-center gap-1.5 rounded-xl bg-[#005A7D] text-white px-3 py-2.5 font-label-md text-label-md cursor-pointer hover:opacity-95 active:scale-[0.98] transition-all ${
+              compressing ? 'opacity-60 pointer-events-none' : ''
+            }`}
+          >
+            <span className="material-symbols-outlined text-lg" aria-hidden="true">
+              photo_camera
+            </span>
+            <span>{compressing ? 'Procesando...' : 'Sacar foto'}</span>
+            <input
+              type="file"
+              accept="image/*"
+              capture="environment"
+              disabled={compressing}
+              onChange={onSelectFile}
+              className="hidden"
+            />
+          </label>
+          <label
+            className={`flex items-center justify-center gap-1.5 rounded-xl border border-dashed border-[#005A7D]/45 bg-[#E0F2FE]/55 px-3 py-2.5 font-label-md text-label-md text-[#005A7D] cursor-pointer hover:bg-[#E0F2FE]/80 active:scale-[0.98] transition-all ${
+              compressing ? 'opacity-60 pointer-events-none' : ''
+            }`}
+          >
+            <span className="material-symbols-outlined text-lg" aria-hidden="true">
+              photo_library
+            </span>
+            <span>{compressing ? 'Procesando...' : 'Galería'}</span>
+            <input
+              type="file"
+              accept="image/*"
+              disabled={compressing}
+              onChange={onSelectFile}
+              className="hidden"
+            />
+          </label>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function MapaPage() {
   const location = useLocation();
   const navigate = useNavigate();
@@ -494,16 +606,17 @@ export default function MapaPage() {
   const [selectedSubzoneCoords, setSelectedSubzoneCoords] = useState(null);
   const [isShowingSubzones, setIsShowingSubzones] = useState(false);
 
-  // Capas separadas (NUNCA mezcladas): 'controles' | 'calles' | 'gomerias' | 'clientes' | 'sos'
+  // Capas separadas (NUNCA mezcladas): 'controles' | 'calles' | 'gomerias' | 'negocios' | 'clientes' | 'sos'
   const [activeLayer, setActiveLayer] = useState('controles');
 
   // Datos combinados (semillas solo en demo local sin Supabase + Supabase + ediciones locales)
   const [seeds] = useState(() =>
     isSupabaseConfigured
-      ? { controles: [], calles: [], gomerias: [], clientes: [], sos: [] }
+      ? { controles: [], calles: [], gomerias: [], negocios: [], clientes: [], sos: [] }
       : getInitialSeeds()
   );
   const [dbItems, setDbItems] = useState([]);
+  const [placesBackendMode, setPlacesBackendMode] = useState('places'); // 'places' | 'legacy'
   const [localExtrasById, setLocalExtrasById] = useState(() => {
     try {
       const saved = localStorage.getItem('comuna_rider_local_overrides_v1');
@@ -541,16 +654,27 @@ export default function MapaPage() {
   }, []);
 
   // Formulario al soltar pin ("Agregar Alerta")
+  const [reportTab, setReportTab] = useState('ruta'); // 'ruta' | 'trabajo'
   const [reportLayer, setReportLayer] = useState('controles');
-  const [reportSubType, setReportSubType] = useState('control'); // 'control' | 'lluvia' | 'obra' | 'gomeria_estable' | 'cliente_historial'
+  const [reportSubType, setReportSubType] = useState('control'); // 'control' | 'lluvia' | 'obra' | 'gomeria_estable' | 'negocio_local' | 'cliente_historial'
   const [reportTitle, setReportTitle] = useState('');
   const [reportDesc, setReportDesc] = useState('');
-  const [reportHours, setReportHours] = useState('08:00 a 22:00');
-  const [reportPhone, setReportPhone] = useState('+549388');
-  const [reportClientTag, setReportClientTag] = useState(CLIENT_TAGS[0]);
-  const [customClientTag, setCustomClientTag] = useState('');
+  const [reportPhone, setReportPhone] = useState('');
+  const [reportImage, setReportImage] = useState('');
+  const [compressingReportImage, setCompressingReportImage] = useState(false);
+  const [zoomedPlacePhoto, setZoomedPlacePhoto] = useState(null);
+  const [editingPlace, setEditingPlace] = useState(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editDesc, setEditDesc] = useState('');
+  const [editImage, setEditImage] = useState('');
+  const [savingEditPlace, setSavingEditPlace] = useState(false);
+  const [compressingEditImage, setCompressingEditImage] = useState(false);
+  const [mergeTargetItem, setMergeTargetItem] = useState(null);
+  const [selectedMapPin, setSelectedMapPin] = useState(null);
+  const reportDetailInputRef = useRef(null);
 
-  // Historial de Clientes: input inline para agregar experiencia a una dirección existente
+  // Historial de Clientes y Negocios: input inline para agregar experiencia a un registro existente
   const [commentingItemId, setCommentingItemId] = useState(null);
   const [newCommentText, setNewCommentText] = useState('');
 
@@ -568,10 +692,21 @@ export default function MapaPage() {
   const [sendingSos, setSendingSos] = useState(false);
   const [lastSentSos, setLastSentSos] = useState(null);
 
+  const handleCancelPlacing = useCallback(() => {
+    setIsPlacingPin(false);
+    if (isPickingSosOnMap) {
+      setIsPickingSosOnMap(false);
+      setIsSosModalOpen(true);
+    }
+  }, [isPickingSosOnMap]);
+
+  useModalBackHandler(isPlacingPin, handleCancelPlacing);
   useModalBackHandler(isReportModalOpen, () => !savingAlert && setIsReportModalOpen(false));
   useModalBackHandler(Boolean(isSosModalOpen && canUseCadeteTools), () => {
     if (!sendingSos) setIsSosModalOpen(false);
   });
+  useModalBackHandler(Boolean(zoomedPlacePhoto), () => setZoomedPlacePhoto(null));
+  useModalBackHandler(Boolean(editingPlace), () => !savingEditPlace && setEditingPlace(null));
 
   // Clima
   const [isWeatherExpanded, setIsWeatherExpanded] = useState(false);
@@ -596,12 +731,26 @@ export default function MapaPage() {
     }
   }, [profile?.whatsapp]);
 
-  // Si un usuario baja de nivel a N1 y estaba viendo Clientes o SOS, lo pasamos a Controles
+  // Si un usuario baja de nivel a N1 y estaba viendo Negocios, Clientes o SOS, lo pasamos a Controles
   useEffect(() => {
-    if (!canUseCadeteTools && (activeLayer === 'clientes' || activeLayer === 'sos')) {
+    if (
+      !canUseCadeteTools &&
+      (activeLayer === 'negocios' || activeLayer === 'clientes' || activeLayer === 'sos')
+    ) {
       setActiveLayer('controles');
     }
   }, [canUseCadeteTools, activeLayer]);
+
+  useEffect(() => {
+    if (!isReportModalOpen) {
+      setMergeTargetItem(null);
+      setReportImage('');
+    }
+  }, [isReportModalOpen]);
+
+  useEffect(() => {
+    setSelectedMapPin(null);
+  }, [activeLayer, isPlacingPin]);
 
   const saveLocalOverride = useCallback((id, patch) => {
     setLocalExtrasById((prev) => {
@@ -714,93 +863,213 @@ export default function MapaPage() {
     setSelectedSubzoneCoords(sub.coords);
   };
 
-  // Cargar alertas vigentes desde Supabase y mapearlas a sus capas separadas
+  // Cargar alertas vigentes desde Supabase (map_places + alerts temporales, con fallback legacy automático)
   const fetchAlerts = useCallback(async () => {
     if (!isSupabaseConfigured) return;
+
+    const mapLegacyAlertRow = (row) => {
+      const parsed = parseExtraJson(row.extra);
+      const createdMs = row.created_at ? new Date(row.created_at).getTime() : Date.now();
+      let layer = 'controles';
+      let mapPinType = 'controles';
+      let subType = parsed.subType || 'control';
+      let defaultExpires = createdMs + TTL_BY_SUBTYPE.control;
+
+      if (row.category === 'sos' || row.type === 'sos') {
+        layer = 'sos';
+        mapPinType = 'sos';
+        subType = 'sos';
+        defaultExpires = createdMs + TTL_BY_SUBTYPE.sos;
+      } else if (row.category === 'cuponeros') {
+        if (parsed.subType === 'negocio_local') {
+          layer = 'negocios';
+          mapPinType = 'negocios';
+          subType = 'negocio_local';
+        } else {
+          layer = 'clientes';
+          mapPinType = 'clientes';
+          subType = 'cliente_historial';
+        }
+        defaultExpires = null;
+      } else if (row.category === 'gomeria') {
+        layer = 'gomerias';
+        mapPinType = 'gomerias';
+        subType = 'gomeria_estable';
+        defaultExpires = null;
+      } else if (row.category === 'lluvia') {
+        layer = 'calles';
+        mapPinType = 'calles';
+        subType = parsed.subType === 'obra' ? 'obra' : 'lluvia';
+        defaultExpires =
+          createdMs + (subType === 'obra' ? TTL_BY_SUBTYPE.obra : TTL_BY_SUBTYPE.lluvia);
+      }
+
+      return {
+        id: row.id,
+        user_id: row.user_id,
+        storageTable: 'alerts',
+        layer,
+        subType,
+        type:
+          layer === 'gomerias' || layer === 'negocios' || layer === 'clientes'
+            ? layer
+            : row.type || 'critical',
+        mapPinType,
+        badge: row.badge || 'Alerta Jujuy',
+        time: parsed.eventTime || 'Reciente',
+        title: row.title,
+        desc: row.description,
+        confirmCount: row.confirm_count ?? 1,
+        dismissVotes: parsed.dismissVotes ?? 0,
+        verified: row.verified ?? true,
+        author: row.author_name ? `Por: ${row.author_name}` : undefined,
+        category: row.category,
+        zone: row.zone || 'Centro',
+        lat: typeof row.lat === 'number' ? row.lat : -24.1858,
+        lng: typeof row.lng === 'number' ? row.lng : -65.2995,
+        expiresAt: parsed.expiresAt !== undefined ? parsed.expiresAt : defaultExpires,
+        isPermanent: layer === 'gomerias' || layer === 'negocios' || layer === 'clientes',
+        address: parsed.address || row.zone,
+        hours: parsed.hours || 'Consultar horario',
+        phone: parsed.phone || '',
+        imageUrl: parsed.imageUrl || '',
+        tag: parsed.tag || CLIENT_TAGS[0],
+        reportsCount: parsed.reportsCount ?? row.confirm_count ?? 1,
+        comments: Array.isArray(parsed.comments) ? parsed.comments : [],
+        urgency: parsed.urgency || 'mecanico',
+        helpers: Array.isArray(parsed.helpers) ? parsed.helpers : [],
+        extraText: parsed.extraText,
+        createdAtMs: createdMs,
+        isFromDb: true,
+      };
+    };
+
+    const mapPlaceRow = (row) => {
+      const layer =
+        row.place_type === 'gomeria'
+          ? 'gomerias'
+          : row.place_type === 'negocio'
+            ? 'negocios'
+            : 'clientes';
+      const subType =
+        row.place_type === 'gomeria'
+          ? 'gomeria_estable'
+          : row.place_type === 'negocio'
+            ? 'negocio_local'
+            : 'cliente_historial';
+      const zoneLabel = row.zone || 'Centro y Barrios';
+      const badge =
+        layer === 'gomerias'
+          ? `${row.hours || 'Horario Local'} • Agenda Estable`
+          : layer === 'negocios'
+            ? `🏪 Local / Negocio • ${zoneLabel}`
+            : `📋 Historial Dirección • ${zoneLabel}`;
+
+      const rawNotes = Array.isArray(row.map_place_notes) ? [...row.map_place_notes] : [];
+      rawNotes.sort((a, b) => new Date(a.created_at || 0) - new Date(b.created_at || 0));
+      const comments = rawNotes.map((n) => ({
+        id: n.id,
+        user_id: n.user_id,
+        author: n.author_name || 'Cadete Verificado',
+        date: n.created_at
+          ? new Date(n.created_at).toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' })
+          : 'Reciente',
+        text: n.note,
+      }));
+
+      return {
+        id: row.id,
+        user_id: row.user_id,
+        storageTable: 'map_places',
+        placeType: row.place_type,
+        layer,
+        subType,
+        type: layer,
+        mapPinType: layer,
+        badge,
+        time: 'Fijo',
+        title: row.title,
+        desc: row.description || '',
+        confirmCount: row.reports_count ?? 1,
+        dismissVotes: 0,
+        verified: row.verified ?? true,
+        author: row.author_name ? `Por: ${row.author_name}` : undefined,
+        category: layer === 'gomerias' ? 'gomeria' : 'cuponeros',
+        zone: zoneLabel,
+        lat: typeof row.lat === 'number' ? row.lat : -24.1858,
+        lng: typeof row.lng === 'number' ? row.lng : -65.2995,
+        expiresAt: null,
+        isPermanent: true,
+        address: row.address || zoneLabel,
+        hours: row.hours || 'Consultar horario',
+        phone: row.phone || '',
+        imageUrl: row.image_url || '',
+        tag: row.tag || (layer === 'negocios' ? '🏪 Local / Negocio' : CLIENT_TAGS[0]),
+        reportsCount: row.reports_count ?? 1,
+        comments,
+        createdAtMs: row.created_at ? new Date(row.created_at).getTime() : Date.now(),
+        isFromDb: true,
+      };
+    };
+
     try {
       const elevenDaysAgoIso = new Date(Date.now() - 11 * DAY_MS).toISOString();
-      const { data, error } = await supabase
+
+      const { data: placesData, error: placesErr } = await supabase
+        .from('map_places')
+        .select('*, map_place_notes(id, user_id, author_name, note, created_at)')
+        .order('created_at', { ascending: false })
+        .limit(500);
+
+      if (placesErr && isMissingRelationError(placesErr)) {
+        setPlacesBackendMode('legacy');
+        const { data, error } = await supabase
+          .from('alerts')
+          .select('*')
+          .or(`category.in.(gomeria,cuponeros),created_at.gte.${elevenDaysAgoIso}`)
+          .order('created_at', { ascending: false })
+          .limit(200);
+
+        if (!error && data) {
+          const mapRows = data.filter(
+            (row) =>
+              row.badge !== '🚩 Reporte Feria' &&
+              row.badge !== '📢 Aviso Admin' &&
+              !String(row.extra || '').includes('"feria_report"') &&
+              !String(row.extra || '').includes('"admin_announcement"')
+          );
+          setDbItems(mapRows.map(mapLegacyAlertRow));
+        }
+        return;
+      }
+
+      if (!placesErr) {
+        setPlacesBackendMode('places');
+      }
+
+      const { data: tempData, error: tempErr } = await supabase
         .from('alerts')
         .select('*')
-        .or(`category.in.(gomeria,cuponeros),created_at.gte.${elevenDaysAgoIso}`)
+        .in('category', ['gruas', 'lluvia', 'sos'])
+        .gte('created_at', elevenDaysAgoIso)
         .order('created_at', { ascending: false })
         .limit(200);
 
-      if (!error && data) {
-        const mapRows = data.filter(
-          (row) =>
-            row.badge !== '🚩 Reporte Feria' &&
-            row.badge !== '📢 Aviso Admin' &&
-            !String(row.extra || '').includes('"feria_report"') &&
-            !String(row.extra || '').includes('"admin_announcement"')
-        );
-        const mapped = mapRows.map((row) => {
-          const parsed = parseExtraJson(row.extra);
-          const createdMs = row.created_at ? new Date(row.created_at).getTime() : Date.now();
-          let layer = 'controles';
-          let mapPinType = 'controles';
-          let subType = parsed.subType || 'control';
-          let defaultExpires = createdMs + TTL_BY_SUBTYPE.control;
+      const mappedTemp =
+        !tempErr && Array.isArray(tempData)
+          ? tempData
+              .filter(
+                (row) =>
+                  row.badge !== '🚩 Reporte Feria' &&
+                  row.badge !== '📢 Aviso Admin' &&
+                  !String(row.extra || '').includes('"feria_report"') &&
+                  !String(row.extra || '').includes('"admin_announcement"')
+              )
+              .map(mapLegacyAlertRow)
+          : [];
 
-          if (row.category === 'sos' || row.type === 'sos') {
-            layer = 'sos';
-            mapPinType = 'sos';
-            subType = 'sos';
-            defaultExpires = createdMs + TTL_BY_SUBTYPE.sos;
-          } else if (row.category === 'cuponeros') {
-            layer = 'clientes';
-            mapPinType = 'clientes';
-            subType = 'cliente_historial';
-            defaultExpires = null;
-          } else if (row.category === 'gomeria') {
-            layer = 'gomerias';
-            mapPinType = 'gomerias';
-            subType = 'gomeria_estable';
-            defaultExpires = null;
-          } else if (row.category === 'lluvia') {
-            layer = 'calles';
-            mapPinType = 'calles';
-            subType = parsed.subType === 'obra' ? 'obra' : 'lluvia';
-            defaultExpires =
-              createdMs + (subType === 'obra' ? TTL_BY_SUBTYPE.obra : TTL_BY_SUBTYPE.lluvia);
-          }
-
-          return {
-            id: row.id,
-            user_id: row.user_id,
-            layer,
-            subType,
-            type: layer === 'gomerias' || layer === 'clientes' ? layer : row.type || 'critical',
-            mapPinType,
-            badge: row.badge || 'Alerta Jujuy',
-            time: parsed.eventTime || 'Reciente',
-            title: row.title,
-            desc: row.description,
-            confirmCount: row.confirm_count ?? 1,
-            dismissVotes: parsed.dismissVotes ?? 0,
-            verified: row.verified ?? true,
-            author: row.author_name ? `Por: ${row.author_name}` : undefined,
-            category: row.category,
-            zone: row.zone || 'Centro',
-            lat: typeof row.lat === 'number' ? row.lat : -24.1858,
-            lng: typeof row.lng === 'number' ? row.lng : -65.2995,
-            expiresAt: parsed.expiresAt !== undefined ? parsed.expiresAt : defaultExpires,
-            isPermanent: layer === 'gomerias' || layer === 'clientes',
-            // Campos específicos de Gomería / Cliente / SOS
-            address: parsed.address || row.zone,
-            hours: parsed.hours || 'Consultar horario',
-            phone: parsed.phone || '',
-            tag: parsed.tag || CLIENT_TAGS[0],
-            reportsCount: parsed.reportsCount ?? row.confirm_count ?? 1,
-            comments: Array.isArray(parsed.comments) ? parsed.comments : [],
-            urgency: parsed.urgency || 'mecanico',
-            helpers: Array.isArray(parsed.helpers) ? parsed.helpers : [],
-            extraText: parsed.extraText,
-            isFromDb: true,
-          };
-        });
-        setDbItems(mapped);
-      }
+      const mappedPlaces = !placesErr && Array.isArray(placesData) ? placesData.map(mapPlaceRow) : [];
+      setDbItems([...mappedTemp, ...mappedPlaces]);
     } catch (err) {
       console.warn('Error cargando alertas desde Supabase:', err);
     }
@@ -811,13 +1080,17 @@ export default function MapaPage() {
 
     if (!isSupabaseConfigured) return;
     let debounceTimer = null;
+    const scheduleRefresh = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        fetchAlerts();
+      }, 350);
+    };
+
     const channel = supabase
       .channel('public:alerts:realtime')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'alerts' }, (payload) => {
-        if (debounceTimer) clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(() => {
-          fetchAlerts();
-        }, 350);
+        scheduleRefresh();
         if (
           payload.eventType === 'INSERT' &&
           payload.new?.category === 'sos' &&
@@ -830,6 +1103,12 @@ export default function MapaPage() {
           }
         }
       })
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'map_places' }, scheduleRefresh)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'map_place_notes' },
+        scheduleRefresh
+      )
       .subscribe();
 
     return () => {
@@ -870,6 +1149,7 @@ export default function MapaPage() {
   const controlesItems = getItemsForLayer('controles');
   const callesItems = getItemsForLayer('calles');
   const gomeriasItems = getItemsForLayer('gomerias');
+  const negociosItems = canUseCadeteTools ? getItemsForLayer('negocios') : [];
   const clientesItems = canUseCadeteTools ? getItemsForLayer('clientes') : [];
   const sosItems = canUseCadeteTools ? getItemsForLayer('sos') : [];
 
@@ -880,11 +1160,13 @@ export default function MapaPage() {
         ? callesItems
         : activeLayer === 'gomerias'
           ? gomeriasItems
-          : activeLayer === 'clientes' && canUseCadeteTools
-            ? clientesItems
-            : activeLayer === 'sos' && canUseCadeteTools
-              ? sosItems
-              : controlesItems;
+          : activeLayer === 'negocios' && canUseCadeteTools
+            ? negociosItems
+            : activeLayer === 'clientes' && canUseCadeteTools
+              ? clientesItems
+              : activeLayer === 'sos' && canUseCadeteTools
+                ? sosItems
+                : controlesItems;
 
   // Clima SMN / Open-Meteo
   useEffect(() => {
@@ -984,35 +1266,45 @@ export default function MapaPage() {
   };
 
   const applyPresetByLayer = (layerChoice) => {
+    setReportPhone('');
+    setReportImage('');
+    setMergeTargetItem(null);
     if (layerChoice === 'controles') {
+      setReportTab('ruta');
       setReportLayer('controles');
       setReportSubType('control');
       setReportTitle(`Control Vial / ${selectedSubzone}`);
       setReportDesc('');
     } else if (layerChoice === 'calles_lluvia') {
+      setReportTab('ruta');
       setReportLayer('calles');
       setReportSubType('lluvia');
       setReportTitle(`Badén / Anegamiento (${selectedSubzone})`);
-      setReportDesc('Calle con agua acumulada o barro. Circular con precaución.');
+      setReportDesc('');
     } else if (layerChoice === 'calles_obra') {
+      setReportTab('ruta');
       setReportLayer('calles');
       setReportSubType('obra');
-      setReportTitle(`Calle Rota / Obra (${selectedSubzone})`);
-      setReportDesc('Asfalto dañado o calzada reducida por obra en construcción.');
+      setReportTitle(`Calle Cortada / ${selectedSubzone}`);
+      setReportDesc('');
     } else if (layerChoice === 'gomerias') {
+      setReportTab('ruta');
       setReportLayer('gomerias');
       setReportSubType('gomeria_estable');
       setReportTitle('');
-      setReportDesc('Gomería / Taller mecánico para motos y bicis.');
-      setReportHours('08:00 a 22:00');
-      setReportPhone('+549388');
+      setReportDesc('');
+    } else if (layerChoice === 'negocios') {
+      setReportTab('trabajo');
+      setReportLayer('negocios');
+      setReportSubType('negocio_local');
+      setReportTitle('');
+      setReportDesc('');
     } else if (layerChoice === 'clientes') {
+      setReportTab('trabajo');
       setReportLayer('clientes');
       setReportSubType('cliente_historial');
       setReportTitle('');
       setReportDesc('');
-      setReportClientTag(CLIENT_TAGS[0]);
-      setCustomClientTag('');
     }
   };
 
@@ -1051,16 +1343,213 @@ export default function MapaPage() {
     }
 
     setPickedCoords(coords);
-    if (activeLayer === 'calles') applyPresetByLayer('calles_lluvia');
+    if (activeLayer === 'calles') applyPresetByLayer('calles_obra');
     else if (activeLayer === 'gomerias') applyPresetByLayer('gomerias');
+    else if (activeLayer === 'negocios' && canUseCadeteTools) applyPresetByLayer('negocios');
     else if (activeLayer === 'clientes' && canUseCadeteTools) applyPresetByLayer('clientes');
     else applyPresetByLayer('controles');
     setIsReportModalOpen(true);
   };
 
+  const handlePickPlaceImage = async (e, onImageReady, setBusy) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setBusy(true);
+    try {
+      const compressed = await compressAvatarFile(file, 360, 0.8);
+      onImageReady(compressed);
+    } catch (err) {
+      showToast(err?.message || 'No se pudo procesar la imagen seleccionada.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSelectReportImage = (e) =>
+    handlePickPlaceImage(e, setReportImage, setCompressingReportImage);
+
+  const handleSelectEditImage = (e) =>
+    handlePickPlaceImage(e, setEditImage, setCompressingEditImage);
+
+  const appendNoteToPlace = async (item, rawText, optionalPhone = '', optionalImageUrl = '') => {
+    if (!canUseCadeteTools || !user) return false;
+    const text = String(rawText || '').trim().slice(0, 280);
+    if (!text) return false;
+
+    const riderName = (
+      profile?.full_name ||
+      user.email?.split('@')[0] ||
+      'Cadete Verificado'
+    ).slice(0, 60);
+    const authorLabel = `${riderName} (${profile?.vehicle || 'Moto'})`;
+    const newCommentObj = {
+      id: `c-${Date.now()}`,
+      user_id: user.id,
+      author: authorLabel,
+      date: new Date().toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' }),
+      text,
+    };
+
+    const fallbackSubType = item.layer === 'negocios' ? 'negocio_local' : 'cliente_historial';
+    const canEditPlace = canUserEditPlace(item, { userId: user?.id, isAdmin });
+    let nextComments = [...(item.comments || []), newCommentObj];
+    let nextReports = (item.reportsCount || item.confirmCount || 1) + 1;
+    let resolvedPhone = (item.phone || (canEditPlace ? optionalPhone : '') || '').trim();
+    let resolvedImageUrl = item.imageUrl || (canEditPlace ? optionalImageUrl : '') || '';
+
+    if (item.isFromDb && isSupabaseConfigured && item.storageTable === 'map_places') {
+      const { data: insertedNote, error: noteErr } = await supabase
+        .from('map_place_notes')
+        .insert({
+          place_id: item.id,
+          user_id: user.id,
+          author_name: authorLabel.slice(0, 95),
+          note: text,
+        })
+        .select('id, user_id, author_name, note, created_at')
+        .single();
+      if (noteErr) throw noteErr;
+
+      const placePatch = {};
+      if (canEditPlace && optionalPhone.trim() && !item.phone) {
+        placePatch.phone = optionalPhone.trim().slice(0, 32);
+      }
+      if (canEditPlace && optionalImageUrl && !item.imageUrl && item.layer === 'negocios') {
+        placePatch.image_url = optionalImageUrl;
+      }
+
+      if (Object.keys(placePatch).length > 0) {
+        const { error: patchErr } = await supabase
+          .from('map_places')
+          .update(placePatch)
+          .eq('id', item.id);
+        if (patchErr) {
+          console.warn('No se pudieron completar los datos faltantes del lugar:', patchErr);
+          resolvedPhone = item.phone || '';
+          resolvedImageUrl = item.imageUrl || '';
+        } else {
+          if (placePatch.phone) resolvedPhone = placePatch.phone;
+          if (placePatch.image_url) resolvedImageUrl = placePatch.image_url;
+        }
+      }
+
+      const persistedNote = {
+        id: insertedNote?.id || newCommentObj.id,
+        user_id: insertedNote?.user_id || user.id,
+        author: insertedNote?.author_name || authorLabel,
+        date: insertedNote?.created_at
+          ? new Date(insertedNote.created_at).toLocaleDateString('es-AR', {
+              day: '2-digit',
+              month: '2-digit',
+            })
+          : newCommentObj.date,
+        text: insertedNote?.note || text,
+      };
+      nextComments = [...(item.comments || []), persistedNote];
+
+      setDbItems((prev) =>
+        prev.map((d) =>
+          d.id === item.id
+            ? {
+                ...d,
+                comments: nextComments,
+                reportsCount: nextReports,
+                confirmCount: nextReports,
+                ...(resolvedPhone ? { phone: resolvedPhone } : {}),
+                ...(resolvedImageUrl ? { imageUrl: resolvedImageUrl } : {}),
+              }
+            : d
+        )
+      );
+      return true;
+    }
+
+    if (item.isFromDb && isSupabaseConfigured) {
+      const { data: freshRow, error: readErr } = await supabase
+        .from('alerts')
+        .select('confirm_count, extra')
+        .eq('id', item.id)
+        .maybeSingle();
+      if (readErr) throw readErr;
+
+      const freshExtra = parseExtraJson(freshRow?.extra);
+      const freshComments = Array.isArray(freshExtra.comments)
+        ? freshExtra.comments
+        : item.comments || [];
+      nextComments = [...freshComments, newCommentObj];
+      nextReports =
+        (freshRow?.confirm_count ?? freshExtra.reportsCount ?? item.reportsCount ?? 1) + 1;
+      resolvedPhone = (freshExtra.phone || item.phone || optionalPhone || '').trim();
+
+      const updatedExtra = {
+        ...freshExtra,
+        subType: freshExtra.subType || item.subType || fallbackSubType,
+        tag: freshExtra.tag || item.tag,
+        phone: resolvedPhone,
+        reportsCount: nextReports,
+        comments: nextComments,
+        expiresAt: null,
+      };
+      const { error } = await supabase
+        .from('alerts')
+        .update({
+          confirm_count: nextReports,
+          extra: JSON.stringify(updatedExtra),
+        })
+        .eq('id', item.id);
+      if (error) throw error;
+    }
+
+    saveLocalOverride(item.id, {
+      comments: nextComments,
+      reportsCount: nextReports,
+      confirmCount: nextReports,
+      ...(resolvedPhone ? { phone: resolvedPhone } : {}),
+      ...(resolvedImageUrl ? { imageUrl: resolvedImageUrl } : {}),
+    });
+
+    return true;
+  };
+
+  const mergeNoteIntoPlace = async (targetItem) => {
+    if (!canWriteMap || !user) {
+      navigate('/perfil');
+      return;
+    }
+    if (!reportDesc.trim()) {
+      showToast('Escribí en "Detalle adicional" qué te pasó para sumarlo al historial.');
+      reportDetailInputRef.current?.focus();
+      return;
+    }
+    setSavingAlert(true);
+    try {
+      const optionalImg = targetItem.layer === 'negocios' ? reportImage : '';
+      await appendNoteToPlace(targetItem, reportDesc, reportPhone, optionalImg);
+      setActiveLayer(targetItem.layer);
+      if (typeof targetItem.lat === 'number' && typeof targetItem.lng === 'number') {
+        setSelectedSubzoneCoords([targetItem.lat, targetItem.lng]);
+      }
+      setMergeTargetItem(null);
+      setReportImage('');
+      setPickedCoords(null);
+      setIsReportModalOpen(false);
+      showToast('💬 Experiencia sumada al historial existente (sin duplicar).');
+    } catch (err) {
+      logClientError({ scope: 'mapa.merge_place_note', error: err, route: '/', userId: user?.id });
+      showToast(toFriendlyErrorMessage(err, 'No se pudo sumar tu nota al registro existente.'));
+    } finally {
+      setSavingAlert(false);
+    }
+  };
+
   const handlePublishAlert = async () => {
     if (!canWriteMap || !user) {
       navigate('/perfil');
+      return;
+    }
+    if (mergeTargetItem) {
+      await mergeNoteIntoPlace(mergeTargetItem);
       return;
     }
     const cleanTitle = reportTitle.trim().slice(0, 150);
@@ -1103,34 +1592,54 @@ export default function MapaPage() {
     } else if (reportLayer === 'gomerias') {
       category = 'gomeria';
       type = 'warning';
-      badge = `${reportHours.trim() || 'Horario Local'} • Agenda Estable`;
+      badge = '🔧 Repuestera / Gomería • Fijo';
       expiresAt = null;
       extraObj = {
         subType: 'gomeria_estable',
         address: `${selectedSubzone} • ${selectedZone}`,
-        hours: reportHours.trim() || 'Consultar horario',
+        hours: 'Consultar horario',
         phone: reportPhone.trim(),
         expiresAt: null,
       };
+    } else if (reportLayer === 'negocios' && canUseCadeteTools) {
+      const cleanComment = reportDesc.trim().slice(0, 1000);
+      category = 'cuponeros';
+      type = 'security';
+      badge = `🏪 Local / Negocio • ${selectedZone}`;
+      expiresAt = null;
+      extraObj = {
+        subType: 'negocio_local',
+        tag: '🏪 Local / Negocio',
+        phone: reportPhone.trim(),
+        reportsCount: 1,
+        comments: cleanComment
+          ? [
+              {
+                id: `c-${Date.now()}`,
+                author: `${authorName} (${vehicle})`,
+                date: 'Recién',
+                text: cleanComment,
+              },
+            ]
+          : [],
+        expiresAt: null,
+      };
     } else if (reportLayer === 'clientes' && canUseCadeteTools) {
-      const resolvedClientTag =
-        reportClientTag === '✏️ Otro'
-          ? customClientTag.trim() || '✏️ Otro motivo'
-          : reportClientTag;
       category = 'cuponeros';
       type = 'security';
       badge = `📋 Historial Dirección • ${selectedZone}`;
       expiresAt = null;
       extraObj = {
         subType: 'cliente_historial',
-        tag: resolvedClientTag,
+        tag: '📋 Historial Delivery',
+        phone: reportPhone.trim(),
         reportsCount: 1,
         comments: [
           {
             id: `c-${Date.now()}`,
             author: `${authorName} (${vehicle})`,
             date: 'Recién',
-            text: reportDesc.trim() || resolvedClientTag,
+            text: reportDesc.trim() || 'Registro de entrega',
           },
         ],
         expiresAt: null,
@@ -1142,9 +1651,11 @@ export default function MapaPage() {
       reportLayer === 'controles'
         ? cleanDesc
         : cleanDesc ||
-          (reportLayer === 'clientes'
-            ? extraObj.tag
-            : `Reportado por ${authorRoleLabel}: ${authorName}.`);
+          (reportLayer === 'negocios'
+            ? 'Local / negocio registrado por delivery.'
+            : reportLayer === 'clientes'
+              ? extraObj.tag
+              : `Reportado por ${authorRoleLabel}: ${authorName}.`);
 
     const newDbRow = {
       user_id: user.id,
@@ -1164,9 +1675,54 @@ export default function MapaPage() {
     };
 
     try {
+      let skippedLegacyPhoto = false;
       if (isSupabaseConfigured) {
-        const { error } = await supabase.from('alerts').insert(newDbRow);
-        if (error) throw error;
+        const isPermanentPlaceLayer =
+          reportLayer === 'gomerias' || reportLayer === 'negocios' || reportLayer === 'clientes';
+        let savedInMapPlaces = false;
+
+        if (placesBackendMode === 'places' && isPermanentPlaceLayer) {
+          const placeType =
+            reportLayer === 'gomerias'
+              ? 'gomeria'
+              : reportLayer === 'negocios'
+                ? 'negocio'
+                : 'cliente';
+
+          const { error: placeErr } = await supabase.from('map_places').insert({
+            user_id: user.id,
+            author_name: newDbRow.author_name,
+            place_type: placeType,
+            title: cleanTitle,
+            description: resolvedDescription,
+            tag: extraObj.tag || null,
+            phone: reportPhone.trim() ? reportPhone.trim().slice(0, 32) : null,
+            hours: extraObj.hours || null,
+            address: extraObj.address || null,
+            image_url: reportLayer === 'negocios' && reportImage ? reportImage : null,
+            zone: selectedZone,
+            lat: finalLat,
+            lng: finalLng,
+            reports_count: 1,
+            verified: canUseCadeteTools,
+          });
+
+          if (!placeErr) {
+            savedInMapPlaces = true;
+          } else if (isMissingRelationError(placeErr)) {
+            setPlacesBackendMode('legacy');
+          } else {
+            throw placeErr;
+          }
+        }
+
+        if (!savedInMapPlaces) {
+          if (reportLayer === 'negocios' && reportImage) {
+            skippedLegacyPhoto = true;
+          }
+          const { error } = await supabase.from('alerts').insert(newDbRow);
+          if (error) throw error;
+        }
         await fetchAlerts();
       } else {
         const localNew = {
@@ -1174,7 +1730,10 @@ export default function MapaPage() {
           user_id: user.id,
           layer: reportLayer,
           subType: extraObj.subType,
-          type: reportLayer === 'gomerias' || reportLayer === 'clientes' ? reportLayer : type,
+          type:
+            reportLayer === 'gomerias' || reportLayer === 'negocios' || reportLayer === 'clientes'
+              ? reportLayer
+              : type,
           mapPinType: reportLayer,
           badge,
           time: 'Ahora mismo',
@@ -1190,6 +1749,8 @@ export default function MapaPage() {
           lng: finalLng,
           expiresAt,
           isPermanent: expiresAt === null,
+          createdAtMs: Date.now(),
+          imageUrl: reportLayer === 'negocios' ? reportImage : '',
           ...extraObj,
         };
         setDbItems((prev) => [localNew, ...prev]);
@@ -1197,8 +1758,13 @@ export default function MapaPage() {
 
       setActiveLayer(reportLayer);
       setPickedCoords(null);
+      setReportImage('');
       setIsReportModalOpen(false);
-      showToast('📍 Punto publicado en el mapa.');
+      showToast(
+        skippedLegacyPhoto
+          ? 'Corré migration_map_places.sql en Supabase para guardar fotos de negocios.'
+          : '📍 Punto publicado en el mapa.'
+      );
     } catch (err) {
       logClientError({ scope: 'mapa.publish_alert', error: err, route: '/', userId: user?.id });
       showToast(toFriendlyErrorMessage(err, 'No se pudo publicar en el mapa.'));
@@ -1284,16 +1850,20 @@ export default function MapaPage() {
     if (busyItemId === item.id) return;
     const isOwnerOrAdmin = user && (item.user_id === user.id || isAdmin);
 
-    // Gomerías y Clientes: SOLO el Moderador Nivel 4 (isAdmin) puede eliminar de la agenda estable
+    // Lugares permanentes: Admin siempre puede borrar; el autor de un negocio puede borrarlo solo durante 15 min
     if (item.isPermanent) {
-      if (!isAdmin) return;
-      if (!window.confirm(`¿Eliminar "${item.title}" de la agenda permanente (solo Moderador)?`)) {
+      if (!canUserDeletePlace(item, { userId: user?.id, isAdmin })) return;
+      const confirmMsg = isAdmin
+        ? `¿Eliminar "${item.title}" de la agenda permanente (solo Moderador)?`
+        : `¿Eliminar tu negocio "${item.title}"? (Disponible durante 15 min desde su creación)`;
+      if (!window.confirm(confirmMsg)) {
         return;
       }
       setBusyItemId(item.id);
       try {
         if (item.isFromDb && isSupabaseConfigured) {
-          const { error } = await supabase.from('alerts').delete().eq('id', item.id);
+          const targetTable = item.storageTable === 'map_places' ? 'map_places' : 'alerts';
+          const { error } = await supabase.from(targetTable).delete().eq('id', item.id);
           if (error) throw error;
           setDbItems((prev) => prev.filter((d) => d.id !== item.id));
         } else {
@@ -1313,7 +1883,8 @@ export default function MapaPage() {
       setBusyItemId(item.id);
       try {
         if (item.isFromDb && isSupabaseConfigured) {
-          const { error } = await supabase.from('alerts').delete().eq('id', item.id);
+          const targetTable = item.storageTable === 'map_places' ? 'map_places' : 'alerts';
+          const { error } = await supabase.from(targetTable).delete().eq('id', item.id);
           if (error) throw error;
           setDbItems((prev) => prev.filter((d) => d.id !== item.id));
         } else {
@@ -1371,72 +1942,120 @@ export default function MapaPage() {
     }
   };
 
-  // Agregar nueva experiencia / comentario estadístico en una dirección de Clientes
+  // Agregar nueva experiencia / comentario estadístico en una dirección de Clientes o Negocios
   const handleAddClientComment = async (item) => {
     if (!canUseCadeteTools || !user || busyItemId === item.id) return;
-    const text = newCommentText.trim().slice(0, 280);
-    if (!text) return;
+    if (!newCommentText.trim()) return;
 
     setBusyItemId(item.id);
-    const riderName = (profile?.full_name || user.email?.split('@')[0] || 'Cadete Verificado').slice(0, 60);
-    const newCommentObj = {
-      id: `c-${Date.now()}`,
-      author: `${riderName} (${profile?.vehicle || 'Moto'})`,
-      date: new Date().toLocaleDateString('es-AR', { day: '2-digit', month: '2-digit' }),
-      text,
-    };
-
     try {
-      let nextComments = [...(item.comments || []), newCommentObj];
-      let nextReports = (item.reportsCount || item.confirmCount || 1) + 1;
-
-      if (item.isFromDb && isSupabaseConfigured) {
-        const { data: freshRow, error: readErr } = await supabase
-          .from('alerts')
-          .select('confirm_count, extra')
-          .eq('id', item.id)
-          .maybeSingle();
-        if (readErr) throw readErr;
-
-        const freshExtra = parseExtraJson(freshRow?.extra);
-        const freshComments = Array.isArray(freshExtra.comments)
-          ? freshExtra.comments
-          : item.comments || [];
-        nextComments = [...freshComments, newCommentObj];
-        nextReports = (freshRow?.confirm_count ?? freshExtra.reportsCount ?? item.reportsCount ?? 1) + 1;
-
-        const updatedExtra = {
-          ...freshExtra,
-          subType: 'cliente_historial',
-          tag: freshExtra.tag || item.tag,
-          reportsCount: nextReports,
-          comments: nextComments,
-          expiresAt: null,
-        };
-        const { error } = await supabase
-          .from('alerts')
-          .update({
-            confirm_count: nextReports,
-            extra: JSON.stringify(updatedExtra),
-          })
-          .eq('id', item.id);
-        if (error) throw error;
+      const ok = await appendNoteToPlace(item, newCommentText);
+      if (ok) {
+        setNewCommentText('');
+        setCommentingItemId(null);
+        showToast('💬 Nota sumada al historial.');
       }
-
-      saveLocalOverride(item.id, {
-        comments: nextComments,
-        reportsCount: nextReports,
-        confirmCount: nextReports,
-      });
-
-      setNewCommentText('');
-      setCommentingItemId(null);
-      showToast('💬 Nota sumada al historial.');
     } catch (err) {
       logClientError({ scope: 'mapa.client_comment', error: err, route: '/', userId: user?.id });
       showToast(toFriendlyErrorMessage(err, 'No se pudo guardar la nota.'));
     } finally {
       setBusyItemId(null);
+    }
+  };
+
+  // Eliminar una nota individual del historial (autor de la nota o Admin, sobre map_place_notes)
+  const handleDeletePlaceNote = async (item, note) => {
+    if (!user || item.storageTable !== 'map_places' || busyItemId === item.id) return;
+    if (note.user_id !== user.id && !isAdmin) return;
+    if (!window.confirm('¿Eliminar esta nota del historial?')) return;
+
+    setBusyItemId(item.id);
+    try {
+      if (isSupabaseConfigured) {
+        const { error } = await supabase.from('map_place_notes').delete().eq('id', note.id);
+        if (error) throw error;
+      }
+      setDbItems((prev) =>
+        prev.map((d) => {
+          if (d.id !== item.id) return d;
+          const nextComments = (d.comments || []).filter((c) => c.id !== note.id);
+          const nextCount = Math.max(1, (d.reportsCount || d.confirmCount || 1) - 1);
+          return {
+            ...d,
+            comments: nextComments,
+            reportsCount: nextCount,
+            confirmCount: nextCount,
+          };
+        })
+      );
+      showToast('🗑️ Nota eliminada del historial.');
+    } catch (err) {
+      logClientError({ scope: 'mapa.delete_place_note', error: err, route: '/', userId: user?.id });
+      showToast(toFriendlyErrorMessage(err, 'No se pudo eliminar la nota.'));
+    } finally {
+      setBusyItemId(null);
+    }
+  };
+
+  const openEditPlaceModal = (item) => {
+    if (!canUserEditPlace(item, { userId: user?.id, isAdmin })) return;
+    setEditingPlace(item);
+    setEditTitle(item.title || '');
+    setEditPhone(item.phone || '');
+    setEditDesc(item.desc || '');
+    setEditImage(item.imageUrl || '');
+  };
+
+  const handleSavePlaceEdit = async () => {
+    if (!editingPlace || !user) return;
+    if (!canUserEditPlace(editingPlace, { userId: user.id, isAdmin })) {
+      showToast('Se venció la ventana de 15 minutos. Solo un administrador puede editar este negocio.');
+      setEditingPlace(null);
+      return;
+    }
+
+    const cleanTitle = editTitle.trim().slice(0, 150);
+    if (cleanTitle.length < 3) {
+      showToast('Ingresá un nombre o referencia (mín. 3 caracteres).');
+      return;
+    }
+    const cleanDesc = editDesc.trim().slice(0, 1000);
+    const cleanPhone = editPhone.trim().slice(0, 32);
+    const cleanImage = editingPlace.layer === 'negocios' ? editImage : editingPlace.imageUrl || '';
+
+    setSavingEditPlace(true);
+    try {
+      if (
+        editingPlace.isFromDb &&
+        isSupabaseConfigured &&
+        editingPlace.storageTable === 'map_places'
+      ) {
+        const { error } = await supabase
+          .from('map_places')
+          .update({
+            title: cleanTitle,
+            description: cleanDesc,
+            phone: cleanPhone || null,
+            image_url: cleanImage || null,
+          })
+          .eq('id', editingPlace.id);
+        if (error) throw error;
+        await fetchAlerts();
+      } else {
+        saveLocalOverride(editingPlace.id, {
+          title: cleanTitle,
+          desc: cleanDesc,
+          phone: cleanPhone,
+          imageUrl: cleanImage,
+        });
+      }
+      setEditingPlace(null);
+      showToast('✅ Datos del negocio actualizados.');
+    } catch (err) {
+      logClientError({ scope: 'mapa.edit_place', error: err, route: '/', userId: user?.id });
+      showToast(toFriendlyErrorMessage(err, 'No se pudo actualizar el negocio.'));
+    } finally {
+      setSavingEditPlace(false);
     }
   };
 
@@ -1801,6 +2420,7 @@ export default function MapaPage() {
     { id: 'gomerias', label: 'Gomerías', icon: 'tire_repair', count: gomeriasItems.length },
     ...(canUseCadeteTools
       ? [
+        { id: 'negocios', label: 'Negocios', icon: 'storefront', count: negociosItems.length },
         { id: 'clientes', label: 'Clientes', icon: 'fact_check', count: clientesItems.length },
         { id: 'sos', label: 'SOS', icon: 'emergency', count: sosItems.length },
       ]
@@ -1811,6 +2431,7 @@ export default function MapaPage() {
     controles: 'Controles móviles expiran solos a las 2h 30m (o con 2 votos "Ya se fue")',
     calles: 'Badenes por lluvia duran 5h • Calles rotas/obras duran 10 días',
     gomerias: 'Agenda estable de gomerías y talleres registrados en Google Maps',
+    negocios: 'Locales y comercios registrados por deliverys: demoras, acceso y teléfono',
     clientes: 'Historial colaborativo y estadístico de direcciones • Solo Admin puede borrar',
     sos: 'Emergencias y auxilios mecánicos en vivo de deliverys verificados',
   };
@@ -1828,12 +2449,14 @@ export default function MapaPage() {
           userGpsCoords={sosCoords}
           alerts={activeLayerItems}
           isPlacingPin={isPlacingPin}
+          placingBottomOffset={Math.min(sheetHeightPx + 14, 230)}
           onPinPlaced={handlePinPlaced}
-          onCancelPlacing={() => {
-            setIsPlacingPin(false);
-            if (isPickingSosOnMap) {
-              setIsPickingSosOnMap(false);
-              setIsSosModalOpen(true);
+          onCancelPlacing={handleCancelPlacing}
+          onSelectPin={(item) => {
+            if (!isPlacingPin && (item.layer === 'negocios' || item.layer === 'clientes')) {
+              setSelectedMapPin(item);
+            } else {
+              setSelectedMapPin(null);
             }
           }}
         />
@@ -2076,47 +2699,94 @@ export default function MapaPage() {
         )}
       </div>
 
-      {/* 3. BOTONES FLOTANTES SOBRE EL MAPA: Refresh | Botón SOS (Solo Deliverys N2+) | Agregar Alerta */}
-      <div
-        style={{ bottom: `${Math.min(sheetHeightPx + 12, 230)}px` }}
-        className="absolute left-3 right-3 z-20 flex items-center justify-between gap-2 pointer-events-none transition-[bottom] duration-150"
-      >
-        <button
-          onClick={fetchAlerts}
-          className="pointer-events-auto w-11 h-11 rounded-full bg-surface-container-lowest/95 text-on-surface flex items-center justify-center shadow-lg border border-surface-container active:scale-90 transition-transform flex-shrink-0"
-          title="Actualizar Radar"
-          type="button"
+      {/* ATAJO RÁPIDO AL TOCAR UN PIN DE NEGOCIO O CLIENTE */}
+      {selectedMapPin && !isPlacingPin && !isReportModalOpen && sheetHeightPx <= 240 && (
+        <div
+          style={{ bottom: `${Math.min(sheetHeightPx + 66, 284)}px` }}
+          className="absolute left-3 right-3 z-20 flex justify-center pointer-events-none"
         >
-          <span className="material-symbols-outlined text-xl">refresh</span>
-        </button>
+          <div className="pointer-events-auto w-full max-w-md rounded-2xl bg-surface-container-lowest/95 backdrop-blur-md border border-outline-variant/60 shadow-xl px-3 py-2 flex items-center justify-between gap-2">
+            {selectedMapPin.imageUrl && (
+              <img
+                src={selectedMapPin.imageUrl}
+                alt={selectedMapPin.title}
+                className="w-9 h-9 rounded-lg object-cover border border-outline-variant/50 shrink-0"
+              />
+            )}
+            <div className="min-w-0 flex-1">
+              <span className="font-label-sm text-[10px] font-extrabold uppercase text-[#005A7D] block">
+                {selectedMapPin.layer === 'negocios' ? '🏪 Local / Negocio' : '📋 Historial Cliente'} •{' '}
+                {(selectedMapPin.comments || []).length} notas
+              </span>
+              <p className="font-label-md text-label-md text-on-surface font-bold truncate">
+                {selectedMapPin.title}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const target = selectedMapPin;
+                setActiveLayer(target.layer);
+                setSheetHeightPx(getHalfSheetHeight());
+                setCommentingItemId(target.id);
+                setNewCommentText('');
+                setSelectedMapPin(null);
+                setTimeout(() => {
+                  document.getElementById(`map-card-${target.id}`)?.scrollIntoView({
+                    behavior: 'smooth',
+                    block: 'center',
+                  });
+                }, 140);
+              }}
+              className="px-3 py-1.5 rounded-full bg-[#005A7D] text-white font-label-sm text-[11px] font-extrabold whitespace-nowrap active:scale-95 transition-transform"
+            >
+              Ver historial / Sumar nota
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedMapPin(null)}
+              aria-label="Cerrar atajo de pin"
+              className="w-7 h-7 rounded-full bg-surface-container text-secondary flex items-center justify-center shrink-0"
+            >
+              <span className="material-symbols-outlined text-sm">close</span>
+            </button>
+          </div>
+        </div>
+      )}
 
-        <div className="flex items-center gap-2 pointer-events-none">
-          {/* Agregar Alerta (Pin Arrastrable) */}
+      {/* 3. BOTONES FLOTANTES SOBRE EL MAPA: Refresh | Agregar Alerta (ocultos al ubicar pin) */}
+      {!isPlacingPin && (
+        <div
+          style={{ bottom: `${Math.min(sheetHeightPx + 12, 230)}px` }}
+          className="absolute left-3 right-3 z-20 flex items-center justify-between gap-2 pointer-events-none transition-[bottom] duration-150"
+        >
           <button
-            id="btn-quick-report"
-            onClick={handleStartAddAlert}
-            className={`pointer-events-auto h-11 rounded-full px-4 flex items-center justify-center gap-1.5 shadow-lg active:scale-95 transition-all ${isPlacingPin
-                ? 'bg-primary-container text-on-primary-container font-extrabold ring-4 ring-primary/30'
-                : 'bg-inverse-surface/95 text-inverse-on-surface font-bold'
-              }`}
+            onClick={fetchAlerts}
+            className="pointer-events-auto w-11 h-11 rounded-full bg-surface-container-lowest/95 text-on-surface flex items-center justify-center shadow-lg border border-surface-container active:scale-90 transition-transform flex-shrink-0"
+            title="Actualizar Radar"
             type="button"
           >
-            <span
-              className={`material-symbols-outlined text-lg ${isPlacingPin ? 'text-on-primary-container' : 'text-primary-fixed'
-                }`}
-            >
-              {!canWriteMap ? 'lock' : isPlacingPin ? 'close' : 'add_location_alt'}
-            </span>
-            <span className="font-label-md text-label-md">
-              {!canWriteMap
-                ? 'Ingresar para Reportar'
-                : isPlacingPin
-                  ? 'Cancelar Pin'
-                  : 'Agregar Alerta'}
-            </span>
+            <span className="material-symbols-outlined text-xl">refresh</span>
           </button>
+
+          <div className="flex items-center gap-2 pointer-events-none">
+            {/* Agregar Alerta (Pin Arrastrable) */}
+            <button
+              id="btn-quick-report"
+              onClick={handleStartAddAlert}
+              className="pointer-events-auto h-11 rounded-full px-4 flex items-center justify-center gap-1.5 shadow-lg active:scale-95 transition-all bg-inverse-surface/95 text-inverse-on-surface font-bold"
+              type="button"
+            >
+              <span className="material-symbols-outlined text-lg text-primary-fixed">
+                {!canWriteMap ? 'lock' : 'add_location_alt'}
+              </span>
+              <span className="font-label-md text-label-md">
+                {!canWriteMap ? 'Ingresar para Reportar' : 'Agregar Alerta'}
+              </span>
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* 4. BARRA / CAJÓN INFERIOR DESLIZABLE POR CAPAS SEPARADAS */}
       <section
@@ -2172,11 +2842,13 @@ export default function MapaPage() {
                 className={`px-3 py-1.5 rounded-full font-label-sm text-label-sm shadow-xs flex-shrink-0 flex items-center gap-1.5 transition-all ${isActive
                     ? btn.id === 'gomerias'
                       ? 'bg-tertiary text-on-tertiary font-extrabold'
-                      : btn.id === 'clientes'
-                        ? 'bg-indigo-600 text-white font-extrabold'
-                        : btn.id === 'sos'
-                          ? 'bg-error text-on-error font-extrabold'
-                          : 'bg-primary text-on-primary font-extrabold'
+                      : btn.id === 'negocios'
+                        ? 'bg-[#005A7D] text-white font-extrabold'
+                        : btn.id === 'clientes'
+                          ? 'bg-indigo-600 text-white font-extrabold'
+                          : btn.id === 'sos'
+                            ? 'bg-error text-on-error font-extrabold'
+                            : 'bg-primary text-on-primary font-extrabold'
                     : isSosBtn
                       ? 'bg-error-container text-on-error-container font-extrabold animate-pulse'
                       : 'bg-surface-container-low text-on-surface font-bold hover:bg-surface-container'
@@ -2223,16 +2895,19 @@ export default function MapaPage() {
             const borderColor =
               item.layer === 'gomerias'
                 ? 'bg-tertiary'
-                : item.layer === 'clientes'
-                  ? 'bg-indigo-600'
-                  : item.layer === 'calles'
-                    ? 'bg-sky-600'
-                    : item.layer === 'sos'
-                      ? 'bg-error'
-                      : 'bg-primary-container';
+                : item.layer === 'negocios'
+                  ? 'bg-[#005A7D]'
+                  : item.layer === 'clientes'
+                    ? 'bg-indigo-600'
+                    : item.layer === 'calles'
+                      ? 'bg-sky-600'
+                      : item.layer === 'sos'
+                        ? 'bg-error'
+                        : 'bg-primary-container';
 
             return (
               <article
+                id={`map-card-${item.id}`}
                 key={item.id}
                 className="relative bg-surface-container-lowest rounded-xl p-3.5 shadow-sm flex flex-col space-y-2 overflow-hidden border border-surface-container/60"
               >
@@ -2243,11 +2918,13 @@ export default function MapaPage() {
                   <span
                     className={`px-2 py-0.5 rounded-full font-label-sm text-[10px] uppercase font-extrabold flex items-center gap-1 ${item.layer === 'gomerias'
                         ? 'bg-tertiary-container text-on-tertiary-container'
-                        : item.layer === 'clientes'
-                          ? 'bg-indigo-100 text-indigo-800'
-                          : item.layer === 'calles'
-                            ? 'bg-sky-100 text-sky-900'
-                            : 'bg-error-container text-on-error-container'
+                        : item.layer === 'negocios'
+                          ? 'bg-[#E0F2FE] text-[#00344B]'
+                          : item.layer === 'clientes'
+                            ? 'bg-indigo-100 text-indigo-800'
+                            : item.layer === 'calles'
+                              ? 'bg-sky-100 text-sky-900'
+                              : 'bg-error-container text-on-error-container'
                       }`}
                   >
                     {item.layer === 'clientes' ? item.tag : item.badge}
@@ -2270,17 +2947,54 @@ export default function MapaPage() {
                       </span>
                     )}
 
-                    {/* Solo Admin puede borrar registros de Gomerías estables o Historial de Clientes */}
-                    {item.isPermanent && isAdmin && (
-                      <button
-                        type="button"
-                        onClick={() => handleDismissOrDelete(item)}
-                        className="text-error flex items-center"
-                        title="Eliminar registro (Solo Admin)"
-                      >
-                        <span className="material-symbols-outlined text-base">delete</span>
-                      </button>
-                    )}
+                    {/* Edición y borrado de lugares permanentes: autor en primeros 15 min (negocios) o Admin */}
+                    {(() => {
+                      const canEditCurrentPlace =
+                        item.isPermanent &&
+                        (item.storageTable === 'map_places' || !item.isFromDb) &&
+                        canUserEditPlace(item, { userId: user?.id, isAdmin }) &&
+                        (item.layer === 'negocios' || isAdmin);
+                      const canDeleteCurrentPlace =
+                        item.isPermanent &&
+                        canUserDeletePlace(item, { userId: user?.id, isAdmin }) &&
+                        (!item.isFromDb || item.storageTable === 'map_places' || isAdmin);
+                      const editMinsLeft =
+                        !isAdmin && canEditCurrentPlace ? getPlaceEditRemainingMinutes(item) : 0;
+
+                      return (
+                        <>
+                          {canEditCurrentPlace && (
+                            <button
+                              type="button"
+                              onClick={() => openEditPlaceModal(item)}
+                              className="px-2 py-0.5 rounded-full bg-[#E0F2FE] text-[#005A7D] font-label-sm text-[10px] font-bold flex items-center gap-0.5 hover:bg-sky-200/70"
+                              title={
+                                isAdmin
+                                  ? 'Editar lugar (Moderador)'
+                                  : `Editar negocio (${editMinsLeft} min restantes)`
+                              }
+                            >
+                              <span className="material-symbols-outlined text-[13px]">edit</span>
+                              <span>{isAdmin ? 'Editar' : `Editar · ${editMinsLeft}m`}</span>
+                            </button>
+                          )}
+                          {canDeleteCurrentPlace && (
+                            <button
+                              type="button"
+                              onClick={() => handleDismissOrDelete(item)}
+                              className="text-error flex items-center"
+                              title={
+                                isAdmin
+                                  ? 'Eliminar registro (Solo Admin)'
+                                  : `Eliminar negocio (${getPlaceEditRemainingMinutes(item)} min restantes)`
+                              }
+                            >
+                              <span className="material-symbols-outlined text-base">delete</span>
+                            </button>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -2332,10 +3046,68 @@ export default function MapaPage() {
                   </div>
                 )}
 
-                {/* VISTA ESPECIAL CAPA 4: HISTORIAL DE CLIENTES / DIRECCIONES (SOLO DELIVERYS N2+) */}
-                {item.layer === 'clientes' && (
+                {/* VISTA ESPECIAL CAPA NEGOCIOS Y CAPA CLIENTES (SOLO DELIVERYS N2+) */}
+                {(item.layer === 'negocios' || item.layer === 'clientes') && (
                   <div className="space-y-2 pt-1">
-                    <div className="flex items-center justify-between text-[11px] bg-indigo-50 text-indigo-900 px-2.5 py-1.5 rounded-lg font-bold">
+                    {item.layer === 'negocios' && item.imageUrl && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setZoomedPlacePhoto({ url: item.imageUrl, title: item.title })
+                        }
+                        className="block w-full overflow-hidden rounded-xl border border-surface-container active:scale-[0.99] transition-transform"
+                        title="Ampliar foto del local"
+                      >
+                        <img
+                          src={item.imageUrl}
+                          alt={item.title}
+                          className="h-28 w-full object-cover"
+                        />
+                      </button>
+                    )}
+
+                    {item.layer === 'negocios' && (
+                      <div className={`grid ${item.phone ? 'grid-cols-2' : 'grid-cols-1'} gap-2`}>
+                        {item.phone && (
+                          <a
+                            href={`tel:+${item.phone.replace(/\D/g, '')}`}
+                            className="h-9 rounded-full bg-[#005A7D] text-white font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 active:scale-95"
+                          >
+                            <span className="material-symbols-outlined text-sm">call</span>
+                            Llamar
+                          </a>
+                        )}
+                        <a
+                          href={`https://maps.google.com/?q=${item.lat},${item.lng}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="h-9 rounded-full bg-surface-container text-on-surface font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 active:scale-95"
+                        >
+                          <span className="material-symbols-outlined text-sm text-[#005A7D]">
+                            navigation
+                          </span>
+                          Google Maps
+                        </a>
+                      </div>
+                    )}
+
+                    {item.layer === 'clientes' && item.phone && (
+                      <a
+                        href={`tel:+${item.phone.replace(/\D/g, '')}`}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-800 font-label-sm text-[11px] font-bold hover:bg-indigo-100"
+                      >
+                        <span className="material-symbols-outlined text-sm">call</span>
+                        <span>Tel: {item.phone}</span>
+                      </a>
+                    )}
+
+                    <div
+                      className={`flex items-center justify-between text-[11px] px-2.5 py-1.5 rounded-lg font-bold ${
+                        item.layer === 'negocios'
+                          ? 'bg-[#E0F2FE] text-[#00344B]'
+                          : 'bg-indigo-50 text-indigo-900'
+                      }`}
+                    >
                       <span>📊 Estadística: {item.reportsCount || 1} reportes de riders</span>
                       <span>{(item.comments || []).length} notas</span>
                     </div>
@@ -2343,17 +3115,40 @@ export default function MapaPage() {
                     {/* Hilo de comentarios / experiencias de compañeros */}
                     {(item.comments || []).length > 0 && (
                       <div className="space-y-1.5 bg-surface-container-low p-2.5 rounded-xl border border-surface-container">
-                        {(item.comments || []).map((c) => (
-                          <div key={c.id} className="text-[11px] leading-snug">
-                            <span className="font-extrabold text-on-surface">{c.author}</span>{' '}
-                            <span className="text-secondary text-[10px]">({c.date}):</span>{' '}
-                            <span className="text-on-surface">{c.text}</span>
-                          </div>
-                        ))}
+                        {(item.comments || []).map((c) => {
+                          const canDeleteNote =
+                            item.storageTable === 'map_places' &&
+                            user &&
+                            (c.user_id === user.id || isAdmin);
+                          return (
+                            <div
+                              key={c.id}
+                              className="text-[11px] leading-snug flex items-start justify-between gap-2"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <span className="font-extrabold text-on-surface">{c.author}</span>{' '}
+                                <span className="text-secondary text-[10px]">({c.date}):</span>{' '}
+                                <span className="text-on-surface">{c.text}</span>
+                              </div>
+                              {canDeleteNote && (
+                                <button
+                                  type="button"
+                                  disabled={busyItemId === item.id}
+                                  onClick={() => handleDeletePlaceNote(item, c)}
+                                  title="Eliminar esta nota"
+                                  aria-label="Eliminar esta nota"
+                                  className="text-secondary hover:text-error flex items-center shrink-0 disabled:opacity-40"
+                                >
+                                  <span className="material-symbols-outlined text-[14px]">delete</span>
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
 
-                    {/* Agregar nueva experiencia al historial de esta dirección */}
+                    {/* Agregar nueva nota o experiencia */}
                     {commentingItemId === item.id ? (
                       <div className="flex gap-1.5 pt-1">
                         <input
@@ -2361,14 +3156,22 @@ export default function MapaPage() {
                           maxLength={280}
                           value={newCommentText}
                           onChange={(e) => setNewCommentText(e.target.value)}
-                          placeholder="Ej: Atiende en portón gris, responde al 388..."
-                          className="flex-1 h-9 px-3 rounded-lg bg-surface-container-low font-body-sm text-body-sm text-on-surface focus:outline-none border border-indigo-300"
+                          placeholder={
+                            item.layer === 'negocios'
+                              ? 'Ej: Demora 15 min, entrada de motos por lateral...'
+                              : 'Ej: Atiende en portón gris, responde al 388...'
+                          }
+                          className={`flex-1 h-9 px-3 rounded-lg bg-surface-container-low font-body-sm text-body-sm text-on-surface focus:outline-none border ${
+                            item.layer === 'negocios' ? 'border-[#005A7D]/40' : 'border-indigo-300'
+                          }`}
                         />
                         <button
                           type="button"
                           disabled={busyItemId === item.id}
                           onClick={() => handleAddClientComment(item)}
-                          className="px-3 h-9 rounded-lg bg-indigo-600 text-white font-label-sm text-label-sm font-bold active:scale-95 disabled:opacity-50"
+                          className={`px-3 h-9 rounded-lg text-white font-label-sm text-label-sm font-bold active:scale-95 disabled:opacity-50 ${
+                            item.layer === 'negocios' ? 'bg-[#005A7D]' : 'bg-indigo-600'
+                          }`}
                         >
                           Guardar
                         </button>
@@ -2380,10 +3183,16 @@ export default function MapaPage() {
                           setCommentingItemId(item.id);
                           setNewCommentText('');
                         }}
-                        className="w-full h-9 rounded-full bg-indigo-50 text-indigo-700 font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 hover:bg-indigo-100 active:scale-95"
+                        className={`w-full h-9 rounded-full font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 active:scale-95 ${
+                          item.layer === 'negocios'
+                            ? 'bg-[#E0F2FE] text-[#005A7D] hover:bg-sky-200/70'
+                            : 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+                        }`}
                       >
                         <span className="material-symbols-outlined text-sm">add_comment</span>
-                        + Sumar experiencia a esta dirección
+                        {item.layer === 'negocios'
+                          ? '+ Sumar nota sobre este local'
+                          : '+ Sumar experiencia a esta dirección'}
                       </button>
                     )}
                   </div>
@@ -2504,196 +3313,518 @@ export default function MapaPage() {
         </div>
       </section>
 
-      {/* MODAL 1: AGREGAR ALERTA / REGISTRO DESDE PIN ARRASTRABLE (Adaptado según rol) */}
-      {isReportModalOpen && (
-        <div className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-surface-container-lowest w-full max-w-md max-h-[88vh] overflow-y-auto rounded-2xl p-space-md shadow-2xl flex flex-col space-y-space-sm">
-            <div className="flex items-center justify-between">
-              <h3 className="font-headline-md text-headline-md text-on-surface font-extrabold">
-                Agregar Punto al Mapa
-              </h3>
-              <button
-                onClick={() => setIsReportModalOpen(false)}
-                className="w-8 h-8 rounded-full bg-surface-container flex items-center justify-center text-secondary"
-                type="button"
-              >
-                <span className="material-symbols-outlined text-base">close</span>
-              </button>
-            </div>
+      {/* MODAL 1: AGREGAR PUNTO AL MAPA (Adaptación Stitch Lab) */}
+      {isReportModalOpen && (() => {
+        const rutaOptions = [
+          {
+            key: 'controles',
+            active: reportLayer === 'controles',
+            icon: 'shield',
+            title: 'Control de Policía',
+            badge: '2h 30m',
+            desc: 'Control vial, grúa o alcoholemia',
+            onSelect: () => applyPresetByLayer('controles'),
+          },
+          {
+            key: 'calles',
+            active: reportLayer === 'calles',
+            icon: 'construction',
+            title: 'Calle Rota o Evento',
+            badge: reportLayer === 'calles' && reportSubType === 'lluvia' ? '5h' : '10d',
+            desc: 'Obra, bache, badén o desperfecto',
+            onSelect: () => applyPresetByLayer('calles_obra'),
+          },
+          {
+            key: 'gomerias',
+            active: reportLayer === 'gomerias',
+            icon: 'tire_repair',
+            title: 'Repuestera o Gomería',
+            badge: 'Fijo',
+            desc: 'Repuestos de moto, gomería o taller',
+            onSelect: () => applyPresetByLayer('gomerias'),
+          },
+        ];
 
-            {pickedCoords && (
-              <div className="px-3 py-1.5 rounded-lg bg-surface-container-low font-label-sm text-label-sm text-primary font-bold flex items-center justify-between">
-                <span>
-                  📍 Pin en: {pickedCoords.lat}, {pickedCoords.lng}
-                </span>
-                <span>{selectedZone}</span>
-              </div>
-            )}
+        const trabajoOptions = [
+          {
+            key: 'negocios',
+            active: reportLayer === 'negocios',
+            icon: 'storefront',
+            title: 'Registrar Negocio',
+            badge: 'Local',
+            desc: 'Comercio, demora o acceso para retiro',
+            onSelect: () => applyPresetByLayer('negocios'),
+          },
+          {
+            key: 'clientes',
+            active: reportLayer === 'clientes',
+            icon: 'history',
+            title: 'Cliente Conflictivo',
+            badge: 'Historial',
+            desc: 'Dejar registro e historial de entregas',
+            onSelect: () => applyPresetByLayer('clientes'),
+          },
+        ];
 
-            {/* Opciones disponibles según el rol */}
-            <div className="grid grid-cols-2 gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => applyPresetByLayer('controles')}
-                className={`p-2.5 rounded-xl flex flex-col items-center gap-1 text-center ${reportLayer === 'controles'
-                    ? 'bg-primary-container text-on-primary-container shadow-sm font-bold'
-                    : 'bg-surface-container-low text-on-surface'
-                  }`}
-              >
-                <span className="material-symbols-outlined text-xl">local_police</span>
-                <span className="font-label-sm text-label-sm">Control / Grúa (2h30)</span>
-              </button>
+        const fieldCopy =
+          reportLayer === 'negocios'
+            ? {
+                title: 'Nombre del Negocio / Local',
+                detail: 'Detalle opcional (ej: demora en entrega, dónde estacionar moto...)',
+              }
+            : reportLayer === 'clientes'
+              ? {
+                  title: 'Dirección / Referencia del Cliente',
+                  detail: 'Detalle del historial (ej: no responde timbre, demora en pago...)',
+                }
+              : reportLayer === 'gomerias'
+                ? {
+                    title: 'Gomería / Repuestera de Zona',
+                    detail: 'Detalle opcional (ej: horario, arregla cámara, envíos...)',
+                  }
+                : reportLayer === 'calles'
+                  ? {
+                      title: 'Calle Cortada / Desperfecto',
+                      detail: 'Detalle opcional (ej: bache profundo, obra, corte por evento...)',
+                    }
+                  : {
+                      title: 'Control Vial / Microcentro',
+                      detail: 'Detalle opcional (ej: grúa, alcoholemia, piden papeles...)',
+                    };
 
-              <button
-                type="button"
-                onClick={() => applyPresetByLayer('calles_lluvia')}
-                className={`p-2.5 rounded-xl flex flex-col items-center gap-1 text-center ${reportLayer === 'calles' && reportSubType === 'lluvia'
-                    ? 'bg-sky-600 text-white shadow-sm font-bold'
-                    : 'bg-surface-container-low text-on-surface'
-                  }`}
-              >
-                <span className="material-symbols-outlined text-xl">tsunami</span>
-                <span className="font-label-sm text-label-sm">Lluvia / Badén (5h)</span>
-              </button>
+        const showTrabajoTab = canUseCadeteTools && reportTab === 'trabajo';
+        const isPlaceWithHistory = reportLayer === 'negocios' || reportLayer === 'clientes';
+        const queryLat = pickedCoords?.lat ?? selectedSubzoneCoords?.[0];
+        const queryLng = pickedCoords?.lng ?? selectedSubzoneCoords?.[1];
+        const potentialDuplicates = isPlaceWithHistory
+          ? findPotentialDuplicates(reportLayer === 'negocios' ? negociosItems : clientesItems, {
+              lat: queryLat,
+              lng: queryLng,
+              title: reportTitle,
+              phone: reportPhone,
+              radiusMeters: 75,
+            })
+          : [];
+        const canEditMergeTarget = mergeTargetItem
+          ? canUserEditPlace(mergeTargetItem, { userId: user?.id, isAdmin }) &&
+            (mergeTargetItem.storageTable === 'map_places' || !mergeTargetItem.isFromDb)
+          : true;
+        const showPhoneField =
+          reportLayer === 'gomerias' ||
+          (isPlaceWithHistory && (!mergeTargetItem || (canEditMergeTarget && !mergeTargetItem.phone)));
 
-              <button
-                type="button"
-                onClick={() => applyPresetByLayer('calles_obra')}
-                className={`p-2.5 rounded-xl flex flex-col items-center gap-1 text-center ${reportLayer === 'calles' && reportSubType === 'obra'
-                    ? 'bg-sky-700 text-white shadow-sm font-bold'
-                    : 'bg-surface-container-low text-on-surface'
-                  }`}
-              >
-                <span className="material-symbols-outlined text-xl">construction</span>
-                <span className="font-label-sm text-label-sm">Calle Rota / Obra (10d)</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => applyPresetByLayer('gomerias')}
-                className={`p-2.5 rounded-xl flex flex-col items-center gap-1 text-center ${reportLayer === 'gomerias'
-                    ? 'bg-tertiary text-on-tertiary shadow-sm font-bold'
-                    : 'bg-surface-container-low text-on-surface'
-                  }`}
-              >
-                <span className="material-symbols-outlined text-xl">tire_repair</span>
-                <span className="font-label-sm text-label-sm">Gomería / Taller</span>
-              </button>
-
-              {canUseCadeteTools && (
+        return (
+          <div className="fixed inset-0 z-[100] bg-black/55 backdrop-blur-[2px] flex items-center justify-center p-4">
+            <section
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="sheet-title"
+              className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-[24px] bg-surface-container-lowest text-on-surface p-5 shadow-2xl border border-outline-variant/40 flex flex-col gap-3"
+            >
+              {/* Header */}
+              <header className="flex items-center justify-between gap-2">
+                <h1
+                  id="sheet-title"
+                  className="text-[22px] leading-[28px] tracking-[-0.25px] font-extrabold text-on-surface"
+                >
+                  Agregar Punto al Mapa
+                </h1>
                 <button
                   type="button"
-                  onClick={() => applyPresetByLayer('clientes')}
-                  className={`col-span-2 p-2.5 rounded-xl flex items-center justify-center gap-2 ${reportLayer === 'clientes'
-                      ? 'bg-indigo-600 text-white shadow-sm font-bold'
-                      : 'bg-indigo-50 text-indigo-800 font-bold'
-                    }`}
+                  onClick={() => setIsReportModalOpen(false)}
+                  aria-label="Cerrar panel"
+                  className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-surface-container text-secondary hover:bg-surface-container-high transition-colors shrink-0"
                 >
-                  <span className="material-symbols-outlined text-xl">fact_check</span>
-                  <span className="font-label-sm text-label-sm">
-                    Registrar Dirección / Cliente (Historial Delivery)
+                  <span className="material-symbols-outlined text-xl" aria-hidden="true">
+                    close
                   </span>
                 </button>
-              )}
-            </div>
+              </header>
 
-            {reportLayer === 'clientes' && (
-              <div className="space-y-2">
-                <div>
-                  <label className="block font-label-sm text-label-sm text-secondary font-bold mb-1">
-                    Motivo Estadístico Principal
-                  </label>
-                  <select
-                    value={reportClientTag}
-                    onChange={(e) => setReportClientTag(e.target.value)}
-                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low font-body-sm text-body-sm text-on-surface focus:outline-none"
-                  >
-                    {CLIENT_TAGS.map((tag) => (
-                      <option key={tag} value={tag}>
-                        {tag}
-                      </option>
-                    ))}
-                  </select>
+              {/* Pin Location Pill */}
+              {pickedCoords && (
+                <div className="flex items-center justify-between gap-2 rounded-xl bg-surface-container-low border border-outline-variant/40 px-3 py-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className="material-symbols-outlined text-primary text-base shrink-0"
+                      aria-hidden="true"
+                    >
+                      location_on
+                    </span>
+                    <span className="font-mono text-[11px] font-medium text-primary tabular-nums truncate">
+                      Pin: {pickedCoords.lat}, {pickedCoords.lng}
+                    </span>
+                  </div>
+                  <span className="font-label-sm text-[11px] font-semibold text-secondary shrink-0">
+                    {selectedZone}
+                  </span>
                 </div>
+              )}
 
-                {reportClientTag === '✏️ Otro' && (
-                  <input
-                    type="text"
-                    maxLength={80}
-                    value={customClientTag}
-                    onChange={(e) => setCustomClientTag(e.target.value)}
-                    placeholder="Escribí el motivo (Ej: Perro suelto, portón trabado, paga tarde...)"
-                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low font-body-sm text-body-sm text-on-surface focus:outline-none border border-indigo-300"
-                  />
+              {/* Pestañas principales: En Ruta vs Trabajo Delivery */}
+              <div className="flex flex-col gap-2.5">
+                {canUseCadeteTools && (
+                  <div
+                    role="tablist"
+                    aria-label="Tipo de punto"
+                    className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-surface-container"
+                  >
+                    <button
+                      role="tab"
+                      type="button"
+                      aria-selected={!showTrabajoTab}
+                      onClick={() => {
+                        setReportTab('ruta');
+                        if (reportLayer === 'negocios' || reportLayer === 'clientes') {
+                          applyPresetByLayer('controles');
+                        }
+                      }}
+                      className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 font-label-md text-label-md transition-colors ${
+                        !showTrabajoTab
+                          ? 'bg-[#1E293B] text-white shadow-sm'
+                          : 'text-secondary hover:text-on-surface'
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-base shrink-0" aria-hidden="true">
+                        two_wheeler
+                      </span>
+                      <span>En Ruta</span>
+                    </button>
+                    <button
+                      role="tab"
+                      type="button"
+                      aria-selected={showTrabajoTab}
+                      onClick={() => {
+                        setReportTab('trabajo');
+                        if (reportLayer !== 'negocios' && reportLayer !== 'clientes') {
+                          applyPresetByLayer('negocios');
+                        }
+                      }}
+                      className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 font-label-md text-label-md transition-colors ${
+                        showTrabajoTab
+                          ? 'bg-[#1E293B] text-white shadow-sm'
+                          : 'text-secondary hover:text-on-surface'
+                      }`}
+                    >
+                      <span className="material-symbols-outlined text-base shrink-0" aria-hidden="true">
+                        local_shipping
+                      </span>
+                      <span>Trabajo Delivery</span>
+                    </button>
+                  </div>
+                )}
+
+                {/* Panel 1: En Ruta */}
+                {!showTrabajoTab && (
+                  <div role="tabpanel" className="flex flex-col gap-2">
+                    {rutaOptions.map((opt) => (
+                      <React.Fragment key={opt.key}>
+                        <button
+                          type="button"
+                          onClick={opt.onSelect}
+                          className={`w-full text-left flex items-center gap-3 rounded-2xl p-3 transition-colors ${
+                            opt.active
+                              ? 'bg-[#AC001E] text-white shadow-sm'
+                              : 'bg-surface-container-lowest text-on-surface border border-outline-variant/60 hover:border-primary'
+                          }`}
+                        >
+                          <span
+                            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                              opt.active ? 'bg-white/15 text-white' : 'bg-surface-container text-primary'
+                            }`}
+                          >
+                            <span className="material-symbols-outlined text-xl" aria-hidden="true">
+                              {opt.icon}
+                            </span>
+                          </span>
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center justify-between gap-2">
+                              <span
+                                className={`font-label-lg text-label-lg ${
+                                  opt.active ? 'text-white' : 'text-on-surface'
+                                }`}
+                              >
+                                {opt.title}
+                              </span>
+                              <span
+                                className={`font-label-sm text-[11px] font-semibold px-2 py-0.5 rounded-full shrink-0 tabular-nums ${
+                                  opt.active
+                                    ? 'bg-white/20 text-white'
+                                    : 'bg-surface-container text-secondary'
+                                }`}
+                              >
+                                {opt.badge}
+                              </span>
+                            </div>
+                            <p
+                              className={`font-body-sm text-body-sm ${
+                                opt.active ? 'text-white/90' : 'text-secondary'
+                              }`}
+                            >
+                              {opt.desc}
+                            </p>
+                          </div>
+                        </button>
+
+                        {opt.key === 'calles' && reportLayer === 'calles' && (
+                          <div className="grid grid-cols-2 gap-1.5 px-1">
+                            <button
+                              type="button"
+                              onClick={() => applyPresetByLayer('calles_obra')}
+                              className={`py-1.5 px-2.5 rounded-full font-label-sm text-[11px] font-bold transition-colors ${
+                                reportSubType === 'obra'
+                                  ? 'bg-[#1E293B] text-white'
+                                  : 'bg-surface-container text-secondary hover:text-on-surface'
+                              }`}
+                            >
+                              Obra / Bache (10d)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => applyPresetByLayer('calles_lluvia')}
+                              className={`py-1.5 px-2.5 rounded-full font-label-sm text-[11px] font-bold transition-colors ${
+                                reportSubType === 'lluvia'
+                                  ? 'bg-[#005A7D] text-white'
+                                  : 'bg-surface-container text-secondary hover:text-on-surface'
+                              }`}
+                            >
+                              Lluvia / Badén (5h)
+                            </button>
+                          </div>
+                        )}
+                      </React.Fragment>
+                    ))}
+                  </div>
+                )}
+
+                {/* Panel 2: Trabajo Delivery */}
+                {showTrabajoTab && (
+                  <div role="tabpanel" className="flex flex-col gap-2">
+                    {trabajoOptions.map((opt) => (
+                      <button
+                        key={opt.key}
+                        type="button"
+                        onClick={opt.onSelect}
+                        className={`w-full text-left flex items-center gap-3 rounded-2xl p-3 transition-colors ${
+                          opt.active
+                            ? 'bg-[#005A7D] text-white shadow-sm'
+                            : 'bg-surface-container-lowest text-on-surface border border-outline-variant/60 hover:border-[#005A7D]'
+                        }`}
+                      >
+                        <span
+                          className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                            opt.active ? 'bg-white/15 text-white' : 'bg-[#E0F2FE] text-[#005A7D]'
+                          }`}
+                        >
+                          <span className="material-symbols-outlined text-xl" aria-hidden="true">
+                            {opt.icon}
+                          </span>
+                        </span>
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className={`font-label-lg text-label-lg ${
+                                opt.active ? 'text-white' : 'text-on-surface'
+                              }`}
+                            >
+                              {opt.title}
+                            </span>
+                            <span
+                              className={`font-label-sm text-[11px] font-semibold px-2 py-0.5 rounded-full shrink-0 ${
+                                opt.active
+                                  ? 'bg-white/20 text-white'
+                                  : 'bg-surface-container text-secondary'
+                              }`}
+                            >
+                              {opt.badge}
+                            </span>
+                          </div>
+                          <p
+                            className={`font-body-sm text-body-sm ${
+                              opt.active ? 'text-white/90' : 'text-secondary'
+                            }`}
+                          >
+                            {opt.desc}
+                          </p>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
                 )}
               </div>
-            )}
 
-            <div className="space-y-2 pt-1">
-              <input
-                type="text"
-                maxLength={150}
-                value={reportTitle}
-                onChange={(e) => setReportTitle(e.target.value)}
-                placeholder={
-                  reportLayer === 'gomerias'
-                    ? 'Nombre de la Gomería o Taller (Ej: Gomería Norte)'
-                    : reportLayer === 'clientes'
-                      ? 'Dirección exacta o edificio (Ej: Av. Senador Pérez 420)'
-                      : 'Ubicación exacta (Ej: Rotonda Chango Más)'
-                }
-                className="w-full h-10 px-3 rounded-xl bg-surface-container-low font-body-sm text-body-sm text-on-surface focus:outline-none"
-              />
-              <textarea
-                rows={2}
-                maxLength={1000}
-                value={reportDesc}
-                onChange={(e) => setReportDesc(e.target.value)}
-                placeholder={
-                  reportLayer === 'clientes'
-                    ? 'Contá tu experiencia: timbre que no anda, teléfono alternativo, dónde esperar...'
-                    : reportLayer === 'controles'
-                      ? 'Detalle opcional (podés dejarlo vacío, o aclarar: grúa, alcoholemia, piden papeles...)'
-                      : 'Detalle útil para quienes pasan por esta calle...'
-                }
-                className="w-full p-3 rounded-xl bg-surface-container-low font-body-sm text-body-sm text-on-surface focus:outline-none resize-none"
-              />
-
-              {reportLayer === 'gomerias' && (
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="text"
-                    maxLength={60}
-                    value={reportHours}
-                    onChange={(e) => setReportHours(e.target.value)}
-                    placeholder="Horario (Ej: 24hs)"
-                    className="h-10 px-3 rounded-xl bg-surface-container-low font-body-sm text-body-sm text-on-surface focus:outline-none"
-                  />
-                  <input
-                    type="tel"
-                    maxLength={28}
-                    value={reportPhone}
-                    onChange={(e) => setReportPhone(e.target.value)}
-                    placeholder="Tel (+549388...)"
-                    className="h-10 px-3 rounded-xl bg-surface-container-low font-body-sm text-body-sm text-on-surface focus:outline-none"
-                  />
+              {/* Detector de duplicados y fusión en historial existente */}
+              {isPlaceWithHistory && mergeTargetItem && (
+                <div className="rounded-xl bg-[#E0F2FE] border border-[#005A7D]/30 p-3 flex flex-col gap-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="font-label-sm text-[11px] font-extrabold text-[#00344B] uppercase block">
+                        Modo historial activado
+                      </span>
+                      <p className="font-body-sm text-body-sm text-[#00344B] font-semibold leading-snug">
+                        Sumando experiencia al historial de &quot;{mergeTargetItem.title}&quot; (sin
+                        crear duplicado)
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => setMergeTargetItem(null)}
+                      className="font-label-sm text-[11px] font-bold text-[#005A7D] underline"
+                    >
+                      Crear punto nuevo igual
+                    </button>
+                  </div>
                 </div>
               )}
-            </div>
 
-            <button
-              id="btn-confirm-report"
-              disabled={savingAlert}
-              onClick={handlePublishAlert}
-              className="w-full h-12 rounded-full bg-primary-container text-on-primary-container font-label-lg text-label-lg font-extrabold flex items-center justify-center gap-2 shadow-md active:scale-95 transition-transform"
-              type="button"
-            >
-              <span className="material-symbols-outlined">send</span>
-              {savingAlert ? 'Guardando en Supabase...' : 'Publicar en esta Capa'}
-            </button>
+              {isPlaceWithHistory && !mergeTargetItem && potentialDuplicates.length > 0 && (
+                <div className="rounded-xl bg-amber-50 border border-amber-300/80 p-3 flex flex-col gap-2">
+                  <div className="font-label-sm text-[11px] font-extrabold text-amber-900">
+                    ⚠️ Ya existe un registro parecido cerca (evitá duplicar)
+                  </div>
+                  <div className="flex flex-col gap-1.5">
+                    {potentialDuplicates.map(({ item, distanceMeters, matchedBy }) => (
+                      <div
+                        key={item.id}
+                        className="rounded-lg bg-white/90 border border-amber-200 px-2.5 py-2 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="font-label-md text-[12px] font-extrabold text-on-surface truncate">
+                            {item.title}
+                          </p>
+                          <div className="flex items-center flex-wrap gap-1.5 text-[10px] font-bold text-amber-900/80">
+                            {distanceMeters !== null && <span>a {distanceMeters} m</span>}
+                            {matchedBy.includes('telefono') && <span>• mismo tel.</span>}
+                            <span>• {(item.comments || []).length} notas</span>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={savingAlert}
+                          onClick={() => {
+                            if (reportDesc.trim().length > 0) {
+                              mergeNoteIntoPlace(item);
+                            } else {
+                              setMergeTargetItem(item);
+                              setTimeout(() => {
+                                reportDetailInputRef.current?.focus();
+                              }, 40);
+                            }
+                          }}
+                          className="px-2.5 py-1.5 rounded-full bg-[#005A7D] text-white font-label-sm text-[11px] font-extrabold whitespace-nowrap active:scale-95 disabled:opacity-50"
+                        >
+                          {reportDesc.trim().length > 0 ? 'Sumar mi nota aquí' : 'Sumar nota aquí'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                  <p className="font-body-sm text-[11px] text-amber-900/80">
+                    Si es otro lugar distinto, podés seguir y publicar uno nuevo.
+                  </p>
+                </div>
+              )}
+
+              {/* Formulario */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!savingAlert) handlePublishAlert();
+                }}
+                className="flex flex-col gap-2.5"
+              >
+                {!mergeTargetItem && (
+                  <label className="flex flex-col gap-1">
+                    <span className="font-label-md text-label-md text-on-surface">
+                      Título o referencia
+                    </span>
+                    <input
+                      id="point-title-input"
+                      type="text"
+                      maxLength={150}
+                      value={reportTitle}
+                      onChange={(e) => setReportTitle(e.target.value)}
+                      placeholder={fieldCopy.title}
+                      className="w-full rounded-xl bg-surface-container border border-outline-variant/60 px-3.5 py-2.5 font-body-md text-body-md text-on-surface placeholder:text-secondary/70 focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none"
+                    />
+                  </label>
+                )}
+
+                {showPhoneField && (
+                  <label className="flex flex-col gap-1">
+                    <span className="font-label-md text-label-md text-on-surface">
+                      Número de teléfono
+                    </span>
+                    <div className="relative flex items-center">
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-3 text-secondary flex items-center"
+                      >
+                        <span className="material-symbols-outlined text-lg">call</span>
+                      </span>
+                      <input
+                        id="point-phone-input"
+                        type="tel"
+                        inputMode="tel"
+                        maxLength={28}
+                        value={reportPhone}
+                        onChange={(e) => setReportPhone(e.target.value)}
+                        placeholder="Ej: 388 412-3456"
+                        className="w-full rounded-xl bg-surface-container border border-outline-variant/60 pl-9 pr-3.5 py-2.5 font-body-md text-body-md text-on-surface placeholder:text-secondary/70 focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none tabular-nums"
+                      />
+                    </div>
+                  </label>
+                )}
+
+                {reportLayer === 'negocios' &&
+                  (!mergeTargetItem || (canEditMergeTarget && !mergeTargetItem.imageUrl)) && (
+                    <PlacePhotoPicker
+                      imageUrl={reportImage}
+                      compressing={compressingReportImage}
+                      onSelectFile={handleSelectReportImage}
+                      onClear={() => setReportImage('')}
+                    />
+                  )}
+
+                <label className="flex flex-col gap-1">
+                  <span className="font-label-md text-label-md text-on-surface">
+                    Detalle adicional
+                  </span>
+                  <textarea
+                    ref={reportDetailInputRef}
+                    id="point-detail-input"
+                    rows={2}
+                    maxLength={1000}
+                    value={reportDesc}
+                    onChange={(e) => setReportDesc(e.target.value)}
+                    placeholder={fieldCopy.detail}
+                    className="w-full rounded-xl bg-surface-container border border-outline-variant/60 px-3.5 py-2.5 font-body-md text-body-md text-on-surface placeholder:text-secondary/70 focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none resize-none"
+                  />
+                </label>
+
+                <button
+                  id="btn-confirm-report"
+                  disabled={savingAlert}
+                  type="submit"
+                  className="mt-1 w-full inline-flex items-center justify-center gap-2 rounded-full bg-[#AC001E] hover:bg-[#D90429] text-white px-6 py-3.5 font-label-lg text-label-lg shadow-md active:scale-[0.98] transition-all disabled:opacity-60"
+                >
+                  <span className="material-symbols-outlined text-xl" aria-hidden="true">
+                    {mergeTargetItem ? 'add_comment' : 'send'}
+                  </span>
+                  <span>
+                    {savingAlert
+                      ? 'Guardando en Supabase...'
+                      : mergeTargetItem
+                        ? 'Sumar al historial (sin duplicar)'
+                        : 'Publicar en esta Capa'}
+                  </span>
+                </button>
+              </form>
+            </section>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* MODAL 2: DESPLIEGUE CÓMODO DE EMERGENCIA SOS (Exclusivo Deliverys Nivel 2+) */}
       {isSosModalOpen && canUseCadeteTools && (
@@ -2956,6 +4087,150 @@ export default function MapaPage() {
                 </button>
               </>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 3: EDITAR LUGAR PERMANENTE (Autor en primeros 15 min para Negocios o Admin) */}
+      {editingPlace && (
+        <div className="fixed inset-0 z-[120] bg-black/55 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="edit-place-title"
+            className="w-full max-w-md max-h-[90vh] overflow-y-auto rounded-[24px] bg-surface-container-lowest text-on-surface p-5 shadow-2xl border border-outline-variant/40 flex flex-col gap-3"
+          >
+            <header className="flex items-center justify-between gap-2">
+              <h2
+                id="edit-place-title"
+                className="text-[20px] leading-[26px] font-extrabold text-on-surface"
+              >
+                {editingPlace.layer === 'negocios' ? 'Editar Negocio' : 'Editar Lugar'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => !savingEditPlace && setEditingPlace(null)}
+                aria-label="Cerrar edición"
+                className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-surface-container text-secondary hover:bg-surface-container-high transition-colors shrink-0"
+              >
+                <span className="material-symbols-outlined text-xl" aria-hidden="true">
+                  close
+                </span>
+              </button>
+            </header>
+
+            {!isAdmin && (
+              <div className="rounded-xl bg-[#E0F2FE] border border-[#005A7D]/30 px-3 py-2 font-body-sm text-[11px] font-semibold text-[#00344B]">
+                Tenés ~{getPlaceEditRemainingMinutes(editingPlace)} min restantes para corregir
+                datos o foto. Después solo un Administrador podrá editarlo.
+              </div>
+            )}
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!savingEditPlace && !compressingEditImage) handleSavePlaceEdit();
+              }}
+              className="flex flex-col gap-2.5"
+            >
+              <label className="flex flex-col gap-1">
+                <span className="font-label-md text-label-md text-on-surface">
+                  Título o referencia
+                </span>
+                <input
+                  type="text"
+                  maxLength={150}
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  className="w-full rounded-xl bg-surface-container border border-outline-variant/60 px-3.5 py-2.5 font-body-md text-body-md text-on-surface focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none"
+                />
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="font-label-md text-label-md text-on-surface">
+                  Número de teléfono
+                </span>
+                <div className="relative flex items-center">
+                  <span aria-hidden="true" className="absolute left-3 text-secondary flex items-center">
+                    <span className="material-symbols-outlined text-lg">call</span>
+                  </span>
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    maxLength={28}
+                    value={editPhone}
+                    onChange={(e) => setEditPhone(e.target.value)}
+                    placeholder="Ej: 388 412-3456"
+                    className="w-full rounded-xl bg-surface-container border border-outline-variant/60 pl-9 pr-3.5 py-2.5 font-body-md text-body-md text-on-surface placeholder:text-secondary/70 focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none tabular-nums"
+                  />
+                </div>
+              </label>
+
+              {editingPlace.layer === 'negocios' && (
+                <PlacePhotoPicker
+                  imageUrl={editImage}
+                  compressing={compressingEditImage}
+                  onSelectFile={handleSelectEditImage}
+                  onClear={() => setEditImage('')}
+                />
+              )}
+
+              <label className="flex flex-col gap-1">
+                <span className="font-label-md text-label-md text-on-surface">
+                  Detalle adicional
+                </span>
+                <textarea
+                  rows={2}
+                  maxLength={1000}
+                  value={editDesc}
+                  onChange={(e) => setEditDesc(e.target.value)}
+                  className="w-full rounded-xl bg-surface-container border border-outline-variant/60 px-3.5 py-2.5 font-body-md text-body-md text-on-surface focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none resize-none"
+                />
+              </label>
+
+              <button
+                type="submit"
+                disabled={savingEditPlace || compressingEditImage}
+                className="mt-1 w-full inline-flex items-center justify-center gap-2 rounded-full bg-[#005A7D] hover:opacity-95 text-white px-6 py-3 font-label-lg text-label-lg shadow-md active:scale-[0.98] transition-all disabled:opacity-60"
+              >
+                <span className="material-symbols-outlined text-lg" aria-hidden="true">
+                  save
+                </span>
+                <span>{savingEditPlace ? 'Guardando...' : 'Guardar cambios'}</span>
+              </button>
+            </form>
+          </section>
+        </div>
+      )}
+
+      {/* Lightbox para ampliar foto de un negocio */}
+      {zoomedPlacePhoto && (
+        <div
+          onClick={() => setZoomedPlacePhoto(null)}
+          className="fixed inset-0 z-[140] bg-black/85 backdrop-blur-sm flex flex-col items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative w-full max-w-md flex flex-col items-center gap-3"
+          >
+            <div className="w-full flex items-center justify-between gap-2 text-white">
+              <span className="font-label-lg text-label-lg font-extrabold truncate">
+                {zoomedPlacePhoto.title}
+              </span>
+              <button
+                type="button"
+                onClick={() => setZoomedPlacePhoto(null)}
+                aria-label="Cerrar foto"
+                className="w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center shrink-0"
+              >
+                <span className="material-symbols-outlined text-xl">close</span>
+              </button>
+            </div>
+            <img
+              src={zoomedPlacePhoto.url}
+              alt={zoomedPlacePhoto.title}
+              className="w-full max-h-[75vh] object-contain rounded-2xl shadow-2xl bg-black/40"
+            />
           </div>
         </div>
       )}
