@@ -325,14 +325,16 @@ export default function JujuyMap({
       zoomControl: false, // Usamos controles flotantes propios estilo PedidosYa para no chocar con el HUD superior
     });
 
-    // Solo descarga tiles dentro del área operativa de Gran Jujuy (+10 km de margen) — CartoDB Voyager (limpio para delivery)
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-      attribution: '&copy; OpenStreetMap &copy; CARTO',
-      subdomains: 'abcd',
-      minZoom: 11,
-      maxZoom: 18,
-      bounds: GRAN_JUJUY_BOUNDS,
-    }).addTo(map);
+    // Solo descarga tiles dentro del área operativa de Gran Jujuy (+10 km de margen) — Esri WorldTopoMap (limpio, sin API key y con sentido de calles)
+    L.tileLayer(
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/{z}/{y}/{x}',
+      {
+        attribution: 'Tiles &copy; Esri',
+        minZoom: 11,
+        maxZoom: 18,
+        bounds: GRAN_JUJUY_BOUNDS,
+      }
+    ).addTo(map);
 
     const markersLayer = L.layerGroup().addTo(map);
     const gpsLayer = L.layerGroup().addTo(map);
