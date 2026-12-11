@@ -15,6 +15,8 @@ import {
 } from '../lib/supabase';
 import { toFriendlyErrorMessage, logClientError } from '../lib/errorUtils';
 import { useModalBackHandler } from '../lib/useModalBackHandler';
+import { PLACE_REPORT_REASONS } from '../lib/placeMatchUtils';
+import { deletePlacePhotoByUrl } from '../lib/placePhotoStorage';
 
 const ZONES = [
   'Centro y Barrios',
@@ -55,6 +57,7 @@ export default function PerfilPage({ mode = 'perfil' }) {
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [highlightPhotoCard, setHighlightPhotoCard] = useState(false);
   const [expandedPhotoUser, setExpandedPhotoUser] = useState(null);
+  const [expandedPlacePhoto, setExpandedPlacePhoto] = useState(null);
 
   const [authMode, setAuthMode] = useState('login'); // 'login' | 'register'
   const [email, setEmail] = useState('');
@@ -73,11 +76,18 @@ export default function PerfilPage({ mode = 'perfil' }) {
   const [errorMsg, setErrorMsg] = useState(null);
 
   useModalBackHandler(Boolean(isAdmin && expandedPhotoUser), () => setExpandedPhotoUser(null));
+  useModalBackHandler(Boolean(isAdmin && expandedPlacePhoto), () => setExpandedPlacePhoto(null));
 
   // Estado del Panel de Moderación (Nivel 4)
-  const [modTab, setModTab] = useState('pending'); // 'pending' | 'users' | 'alerts'
+  const [modTab, setModTab] = useState('pending'); // 'pending' | 'users' | 'alerts' | 'places'
   const [modProfiles, setModProfiles] = useState([]);
   const [modAlerts, setModAlerts] = useState([]);
+  const [modPlaces, setModPlaces] = useState([]);
+  const [modPlaceReports, setModPlaceReports] = useState([]);
+  const [modPlaceFilter, setModPlaceFilter] = useState('all'); // 'all' | 'unverified' | 'gomeria' | 'negocio' | 'cliente'
+  const [modPlaceSearch, setModPlaceSearch] = useState('');
+  const [moderatingPlaceId, setModeratingPlaceId] = useState(null);
+  const [moderatingReportId, setModeratingReportId] = useState(null);
   const [modLoading, setModLoading] = useState(false);
   const [modSearch, setModSearch] = useState('');
 
@@ -116,7 +126,12 @@ export default function PerfilPage({ mode = 'perfil' }) {
     if (!isSupabaseConfigured || !isAdmin || !isModeratorView) return;
     setModLoading(true);
     try {
-      const [{ data: profilesData }, { data: alertsData }] = await Promise.all([
+      const [
+        { data: profilesData },
+        { data: alertsData },
+        { data: placesData },
+        { data: reportsData },
+      ] = await Promise.all([
         supabase
           .from('profiles')
           .select('*')
@@ -126,8 +141,20 @@ export default function PerfilPage({ mode = 'perfil' }) {
         supabase
           .from('alerts')
           .select('*')
+          .in('category', ['gruas', 'lluvia', 'sos'])
           .order('created_at', { ascending: false })
           .limit(60),
+        supabase
+          .from('map_places')
+          .select('*, map_place_notes(id, user_id, author_name, note, created_at)')
+          .order('created_at', { ascending: false })
+          .limit(120),
+        supabase
+          .from('map_place_reports')
+          .select('*')
+          .eq('status', 'open')
+          .order('created_at', { ascending: false })
+          .limit(100),
       ]);
 
       if (profilesData) setModProfiles(profilesData);
@@ -142,6 +169,23 @@ export default function PerfilPage({ mode = 'perfil' }) {
           )
         );
       }
+
+      let combinedPlaces = Array.isArray(placesData) ? placesData : [];
+      if (Array.isArray(reportsData) && reportsData.length > 0) {
+        const loadedIds = new Set(combinedPlaces.map((p) => p.id));
+        const missingIds = [...new Set(reportsData.map((r) => r.place_id).filter((id) => id && !loadedIds.has(id)))];
+        if (missingIds.length > 0) {
+          const { data: extraPlaces } = await supabase
+            .from('map_places')
+            .select('*, map_place_notes(id, user_id, author_name, note, created_at)')
+            .in('id', missingIds);
+          if (Array.isArray(extraPlaces) && extraPlaces.length > 0) {
+            combinedPlaces = [...combinedPlaces, ...extraPlaces];
+          }
+        }
+      }
+      setModPlaces(combinedPlaces);
+      if (reportsData) setModPlaceReports(reportsData);
     } catch (err) {
       console.warn('Error cargando datos de moderación:', err);
     } finally {
@@ -345,6 +389,154 @@ export default function PerfilPage({ mode = 'perfil' }) {
     }
   };
 
+  const handleFocusPlaceOnMap = (place) => {
+    if (!place) return;
+    const focusLayer =
+      place.place_type === 'gomeria'
+        ? 'gomerias'
+        : place.place_type === 'negocio'
+          ? 'negocios'
+          : 'clientes';
+    navigate('/', {
+      state: {
+        focusPlaceId: place.id,
+        focusLayer,
+        focusCoords: [place.lat, place.lng],
+      },
+    });
+  };
+
+  const handleToggleVerifyPlace = async (place) => {
+    if (!place || moderatingPlaceId === place.id) return;
+    setErrorMsg(null);
+    setFeedback(null);
+    setModeratingPlaceId(place.id);
+    const nextVerified = !place.verified;
+    try {
+      const { data: updated, error } = await supabase
+        .from('map_places')
+        .update({ verified: nextVerified })
+        .eq('id', place.id)
+        .select('id, verified');
+      if (error) throw error;
+      if (!updated || updated.length === 0) {
+        setErrorMsg('No se pudo actualizar la verificación del lugar.');
+        return;
+      }
+      setModPlaces((prev) =>
+        prev.map((p) => (p.id === place.id ? { ...p, verified: nextVerified } : p))
+      );
+      setFeedback(
+        nextVerified
+          ? `✅ "${place.title}" marcado como Verificado.`
+          : `⏳ "${place.title}" pasó a Sin verificar.`
+      );
+    } catch (err) {
+      logClientError({ scope: 'moderador.verify_place', error: err, route: '/moderador', userId: user?.id });
+      setErrorMsg(toFriendlyErrorMessage(err, 'No se pudo actualizar el estado del lugar.'));
+    } finally {
+      setModeratingPlaceId(null);
+    }
+  };
+
+  const handleDeleteModPlace = async (place) => {
+    if (!place || moderatingPlaceId === place.id) return;
+    if (!window.confirm(`¿Eliminar definitivamente "${place.title}" y todas sus notas?`)) return;
+    setErrorMsg(null);
+    setFeedback(null);
+    setModeratingPlaceId(place.id);
+    try {
+      const { data: deleted, error } = await supabase
+        .from('map_places')
+        .delete()
+        .eq('id', place.id)
+        .select('id');
+      if (error) throw error;
+      if (!deleted || deleted.length === 0) {
+        setErrorMsg('No se pudo eliminar el lugar.');
+        return;
+      }
+      if (place.image_url) {
+        deletePlacePhotoByUrl(place.image_url);
+      }
+      setModPlaces((prev) => prev.filter((p) => p.id !== place.id));
+      setModPlaceReports((prev) => prev.filter((r) => r.place_id !== place.id));
+      setFeedback(`🗑️ "${place.title}" eliminado de map_places.`);
+    } catch (err) {
+      logClientError({ scope: 'moderador.delete_place', error: err, route: '/moderador', userId: user?.id });
+      setErrorMsg(toFriendlyErrorMessage(err, 'No se pudo eliminar el lugar.'));
+    } finally {
+      setModeratingPlaceId(null);
+    }
+  };
+
+  const handleDismissPlaceReport = async (report) => {
+    if (!report || moderatingReportId === report.id) return;
+    setErrorMsg(null);
+    setFeedback(null);
+    setModeratingReportId(report.id);
+    try {
+      const { data: updated, error } = await supabase
+        .from('map_place_reports')
+        .update({
+          status: 'dismissed',
+          resolved_by: user?.id || null,
+          resolved_at: new Date().toISOString(),
+        })
+        .eq('id', report.id)
+        .select('id');
+      if (error) throw error;
+      if (!updated || updated.length === 0) {
+        setErrorMsg('No se pudo descartar el reporte.');
+        return;
+      }
+      setModPlaceReports((prev) => prev.filter((r) => r.id !== report.id));
+      setFeedback('✅ Reporte descartado.');
+    } catch (err) {
+      logClientError({ scope: 'moderador.dismiss_place_report', error: err, route: '/moderador', userId: user?.id });
+      setErrorMsg(toFriendlyErrorMessage(err, 'No se pudo descartar el reporte.'));
+    } finally {
+      setModeratingReportId(null);
+    }
+  };
+
+  const handleDeleteReportedNote = async (report) => {
+    if (!report?.note_id || moderatingReportId === report.id) return;
+    if (!window.confirm('¿Eliminar la nota reportada del historial del lugar?')) return;
+    setErrorMsg(null);
+    setFeedback(null);
+    setModeratingReportId(report.id);
+    try {
+      const { data: deleted, error } = await supabase
+        .from('map_place_notes')
+        .delete()
+        .eq('id', report.note_id)
+        .select('id');
+      if (error) throw error;
+      if (!deleted || deleted.length === 0) {
+        setErrorMsg('La nota ya no existe o no se pudo eliminar.');
+        return;
+      }
+      setModPlaceReports((prev) => prev.filter((r) => r.note_id !== report.note_id));
+      setModPlaces((prev) =>
+        prev.map((p) =>
+          p.id === report.place_id
+            ? {
+                ...p,
+                map_place_notes: (p.map_place_notes || []).filter((n) => n.id !== report.note_id),
+              }
+            : p
+        )
+      );
+      setFeedback('🗑️ Nota eliminada y reporte resuelto.');
+    } catch (err) {
+      logClientError({ scope: 'moderador.delete_reported_note', error: err, route: '/moderador', userId: user?.id });
+      setErrorMsg(toFriendlyErrorMessage(err, 'No se pudo eliminar la nota reportada.'));
+    } finally {
+      setModeratingReportId(null);
+    }
+  };
+
   const handleAvatarUpload = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -492,17 +684,17 @@ export default function PerfilPage({ mode = 'perfil' }) {
             </div>
 
             {/* Pestañas del Panel de Control */}
-            <div className="grid grid-cols-3 gap-1.5 p-1 bg-surface-container-low rounded-xl">
+            <div className="grid grid-cols-4 gap-1 p-1 bg-surface-container-low rounded-xl">
               <button
                 type="button"
                 onClick={() => setModTab('pending')}
-                className={`py-2 px-2 rounded-lg font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 transition-all ${
+                className={`py-2 px-1 rounded-lg font-label-sm text-[11px] font-extrabold flex items-center justify-center gap-1 transition-all ${
                   modTab === 'pending'
                     ? 'bg-primary-container text-on-primary-container shadow-xs'
                     : 'text-secondary'
                 }`}
               >
-                <span>Solicitudes</span>
+                <span className="truncate">Solicitudes</span>
                 <span className="px-1.5 py-0.2 rounded-full bg-black/20 text-[10px]">
                   {pendingRequests.length}
                 </span>
@@ -510,24 +702,40 @@ export default function PerfilPage({ mode = 'perfil' }) {
               <button
                 type="button"
                 onClick={() => setModTab('users')}
-                className={`py-2 px-2 rounded-lg font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 transition-all ${
+                className={`py-2 px-1 rounded-lg font-label-sm text-[11px] font-extrabold flex items-center justify-center gap-1 transition-all ${
                   modTab === 'users'
                     ? 'bg-primary-container text-on-primary-container shadow-xs'
                     : 'text-secondary'
                 }`}
               >
-                <span>Usuarios ({modProfiles.length})</span>
+                <span className="truncate">Usuarios ({modProfiles.length})</span>
               </button>
               <button
                 type="button"
                 onClick={() => setModTab('alerts')}
-                className={`py-2 px-2 rounded-lg font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1 transition-all ${
+                className={`py-2 px-1 rounded-lg font-label-sm text-[11px] font-extrabold flex items-center justify-center gap-1 transition-all ${
                   modTab === 'alerts'
                     ? 'bg-primary-container text-on-primary-container shadow-xs'
                     : 'text-secondary'
                 }`}
               >
-                <span>Alertas ({modAlerts.length})</span>
+                <span className="truncate">Alertas ({modAlerts.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setModTab('places')}
+                className={`py-2 px-1 rounded-lg font-label-sm text-[11px] font-extrabold flex items-center justify-center gap-1 transition-all ${
+                  modTab === 'places'
+                    ? 'bg-primary-container text-on-primary-container shadow-xs'
+                    : 'text-secondary'
+                }`}
+              >
+                <span className="truncate">Lugares</span>
+                {modPlaceReports.length > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full bg-error text-on-error text-[10px]">
+                    {modPlaceReports.length}
+                  </span>
+                )}
               </button>
             </div>
 
@@ -856,6 +1064,289 @@ export default function PerfilPage({ mode = 'perfil' }) {
                 )}
               </div>
             )}
+
+            {/* TAB 4: Moderar Lugares Permanentes y Reportes Comunitarios */}
+            {modTab === 'places' && (() => {
+              const placesById = new Map(modPlaces.map((p) => [p.id, p]));
+              const filteredPlaces = modPlaces.filter((p) => {
+                if (modPlaceFilter === 'unverified' && p.verified) return false;
+                if (
+                  (modPlaceFilter === 'gomeria' ||
+                    modPlaceFilter === 'negocio' ||
+                    modPlaceFilter === 'cliente') &&
+                  p.place_type !== modPlaceFilter
+                ) {
+                  return false;
+                }
+                if (!modPlaceSearch.trim()) return true;
+                const q = modPlaceSearch.toLowerCase();
+                return (
+                  (p.title || '').toLowerCase().includes(q) ||
+                  (p.zone || '').toLowerCase().includes(q) ||
+                  (p.address || '').toLowerCase().includes(q) ||
+                  (p.author_name || '').toLowerCase().includes(q)
+                );
+              });
+
+              const reasonLabels = Object.fromEntries(
+                PLACE_REPORT_REASONS.map((r) => [r.id, r.label])
+              );
+
+              return (
+                <div className="space-y-4 pt-1">
+                  {/* Sección 1: Reportes pendientes */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <h2 className="font-label-md text-label-md font-extrabold text-on-surface flex items-center gap-1">
+                        <span className="material-symbols-outlined text-base text-error">flag</span>
+                        <span>Reportes pendientes ({modPlaceReports.length})</span>
+                      </h2>
+                    </div>
+
+                    {modPlaceReports.length === 0 ? (
+                      <div className="p-3 rounded-xl bg-surface-container-low text-center font-body-sm text-[12px] text-secondary">
+                        Sin reportes comunitarios pendientes.
+                      </div>
+                    ) : (
+                      <div className="space-y-2 max-h-[34vh] overflow-y-auto">
+                        {modPlaceReports.map((rep) => {
+                          const targetPlace = placesById.get(rep.place_id);
+                          const targetNote =
+                            rep.note_id && targetPlace
+                              ? (targetPlace.map_place_notes || []).find(
+                                  (n) => n.id === rep.note_id
+                                )
+                              : null;
+
+                          return (
+                            <div
+                              key={rep.id}
+                              className="p-3 rounded-xl bg-error-container/20 border border-error/30 space-y-2"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0 flex-1">
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-error text-on-error font-label-sm text-[10px] font-extrabold uppercase">
+                                    {rep.note_id ? 'Nota reportada' : 'Lugar reportado'} •{' '}
+                                    {reasonLabels[rep.reason] || rep.reason}
+                                  </span>
+                                  <p className="font-label-md text-label-md font-extrabold text-on-surface mt-1 truncate">
+                                    {targetPlace?.title || `Lugar ID ${rep.place_id.slice(0, 8)}`}
+                                  </p>
+                                  {rep.note_id && (
+                                    <p className="font-body-sm text-[11px] text-on-surface bg-white/75 rounded-lg px-2 py-1 mt-1">
+                                      <strong>Nota:</strong>{' '}
+                                      {targetNote
+                                        ? `"${targetNote.note}" (${targetNote.author_name})`
+                                        : '(Nota ya eliminada o no cargada)'}
+                                    </p>
+                                  )}
+                                  {rep.details && (
+                                    <p className="font-body-sm text-[11px] text-secondary mt-1">
+                                      Motivo: {rep.details}
+                                    </p>
+                                  )}
+                                  <p className="font-body-sm text-[10px] text-secondary mt-0.5">
+                                    Reportado por: {rep.reporter_name || 'Usuario'}
+                                  </p>
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap gap-1.5">
+                                {targetPlace && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleFocusPlaceOnMap(targetPlace)}
+                                    className="px-2.5 py-1 rounded-lg bg-surface-container text-on-surface font-label-sm text-[11px] font-bold flex items-center gap-1"
+                                  >
+                                    <span className="material-symbols-outlined text-sm text-primary">
+                                      pin_drop
+                                    </span>
+                                    Ver en mapa
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={moderatingReportId === rep.id}
+                                  onClick={() => handleDismissPlaceReport(rep)}
+                                  className="px-2.5 py-1 rounded-lg bg-surface-container-highest text-on-surface font-label-sm text-[11px] font-bold disabled:opacity-50"
+                                >
+                                  Descartar
+                                </button>
+                                {rep.note_id && targetNote && (
+                                  <button
+                                    type="button"
+                                    disabled={moderatingReportId === rep.id}
+                                    onClick={() => handleDeleteReportedNote(rep)}
+                                    className="px-2.5 py-1 rounded-lg bg-amber-500 text-white font-label-sm text-[11px] font-extrabold disabled:opacity-50"
+                                  >
+                                    Borrar nota
+                                  </button>
+                                )}
+                                {targetPlace && (
+                                  <button
+                                    type="button"
+                                    disabled={moderatingPlaceId === targetPlace.id}
+                                    onClick={() => handleDeleteModPlace(targetPlace)}
+                                    className="px-2.5 py-1 rounded-lg bg-error text-on-error font-label-sm text-[11px] font-extrabold disabled:opacity-50"
+                                  >
+                                    Borrar lugar
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Sección 2: Lugares sin verificar y recientes */}
+                  <div className="space-y-2 border-t border-surface-container pt-3">
+                    <h2 className="font-label-md text-label-md font-extrabold text-on-surface">
+                      Lugares permanentes ({filteredPlaces.length})
+                    </h2>
+
+                    <div className="flex flex-wrap gap-1">
+                      {[
+                        { id: 'all', label: 'Todos' },
+                        { id: 'unverified', label: 'Sin verificar' },
+                        { id: 'gomeria', label: 'Gomerías' },
+                        { id: 'negocio', label: 'Negocios' },
+                        { id: 'cliente', label: 'Clientes' },
+                      ].map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setModPlaceFilter(f.id)}
+                          className={`px-2.5 py-1 rounded-full font-label-sm text-[11px] font-bold ${
+                            modPlaceFilter === f.id
+                              ? 'bg-[#005A7D] text-white'
+                              : 'bg-surface-container-low text-secondary'
+                          }`}
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <input
+                      type="text"
+                      value={modPlaceSearch}
+                      onChange={(e) => setModPlaceSearch(e.target.value)}
+                      placeholder="Buscar lugar por nombre, zona o autor..."
+                      className="w-full h-9 px-3 rounded-xl bg-surface-container-low font-body-sm text-body-sm text-on-surface focus:outline-none border border-surface-container-high"
+                    />
+
+                    <div className="space-y-2 max-h-[45vh] overflow-y-auto">
+                      {filteredPlaces.length === 0 ? (
+                        <p className="font-body-sm text-body-sm text-secondary text-center py-4">
+                          No hay lugares que coincidan con el filtro.
+                        </p>
+                      ) : (
+                        filteredPlaces.map((place) => {
+                          const notesCount = Array.isArray(place.map_place_notes)
+                            ? place.map_place_notes.length
+                            : 0;
+                          const typeBadge =
+                            place.place_type === 'gomeria'
+                              ? '🔧 Gomería'
+                              : place.place_type === 'negocio'
+                                ? '🏪 Negocio'
+                                : '📋 Cliente';
+                          return (
+                            <div
+                              key={place.id}
+                              className="p-2.5 rounded-xl bg-surface-container-low border border-surface-container-high space-y-2"
+                            >
+                              <div className="flex items-start gap-2.5">
+                                {place.image_url && place.place_type !== 'cliente' && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedPlacePhoto({
+                                        url: place.image_url,
+                                        title: place.title,
+                                        subtitle: `${typeBadge} • ${place.zone}`,
+                                      })
+                                    }
+                                    className="w-12 h-12 rounded-lg overflow-hidden border border-surface-container-high shrink-0 cursor-zoom-in"
+                                    title="Ampliar foto del lugar"
+                                  >
+                                    <img
+                                      src={place.image_url}
+                                      alt={place.title}
+                                      className="w-full h-full object-cover"
+                                    />
+                                  </button>
+                                )}
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="font-label-sm text-[10px] font-extrabold text-[#005A7D] uppercase">
+                                      {typeBadge} • {place.zone}
+                                    </span>
+                                    <span
+                                      className={`px-1.5 py-0.2 rounded-full font-label-sm text-[10px] font-bold ${
+                                        place.verified
+                                          ? 'bg-emerald-100 text-emerald-800'
+                                          : 'bg-amber-100 text-amber-900'
+                                      }`}
+                                    >
+                                      {place.verified ? 'Verificado' : 'Sin verificar'}
+                                    </span>
+                                  </div>
+                                  <p className="font-label-md text-label-md font-extrabold text-on-surface truncate mt-0.5">
+                                    {place.title}
+                                  </p>
+                                  <p className="font-body-sm text-[11px] text-secondary truncate">
+                                    Por: {place.author_name || 'Cadete'} • {notesCount} notas •{' '}
+                                    {place.reports_count || 1}{' '}
+                                    {place.place_type === 'cliente' ? 'reportes' : 'cadetes'}
+                                  </p>
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={moderatingPlaceId === place.id}
+                                  onClick={() => handleToggleVerifyPlace(place)}
+                                  className={`px-2.5 py-1 rounded-lg font-label-sm text-[11px] font-extrabold disabled:opacity-50 ${
+                                    place.verified
+                                      ? 'bg-surface-container text-secondary'
+                                      : 'bg-tertiary-container text-on-tertiary-container'
+                                  }`}
+                                >
+                                  {place.verified ? 'Quitar verif.' : 'Aprobar / Verificar'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleFocusPlaceOnMap(place)}
+                                  className="px-2.5 py-1 rounded-lg bg-surface-container text-on-surface font-label-sm text-[11px] font-bold flex items-center gap-1"
+                                >
+                                  <span className="material-symbols-outlined text-sm text-primary">
+                                    pin_drop
+                                  </span>
+                                  Ver en mapa
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={moderatingPlaceId === place.id}
+                                  onClick={() => handleDeleteModPlace(place)}
+                                  className="px-2.5 py-1 rounded-lg bg-error-container text-on-error-container font-label-sm text-[11px] font-extrabold flex items-center gap-1 disabled:opacity-50"
+                                >
+                                  <span className="material-symbols-outlined text-sm">delete</span>
+                                  Borrar
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
           </section>
         )
       ) : !user ? (
@@ -1415,6 +1906,46 @@ export default function PerfilPage({ mode = 'perfil' }) {
                   </button>
                 </div>
               )}
+          </div>
+        </div>
+      )}
+
+      {/* Lightbox para ampliar foto de un lugar desde Moderador */}
+      {isAdmin && expandedPlacePhoto && (
+        <div
+          onClick={() => setExpandedPlacePhoto(null)}
+          className="fixed inset-0 z-[125] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-surface-container-lowest w-full max-w-sm rounded-2xl p-4 shadow-2xl space-y-3 border border-surface-container"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="font-headline-md text-headline-md text-on-surface font-extrabold truncate">
+                  {expandedPlacePhoto.title}
+                </h3>
+                {expandedPlacePhoto.subtitle && (
+                  <p className="font-body-sm text-[11px] text-secondary truncate">
+                    {expandedPlacePhoto.subtitle}
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setExpandedPlacePhoto(null)}
+                className="w-8 h-8 rounded-full bg-surface-container flex items-center justify-center text-secondary flex-shrink-0"
+              >
+                <span className="material-symbols-outlined text-base">close</span>
+              </button>
+            </div>
+            <div className="rounded-2xl overflow-hidden bg-surface-container border border-surface-container-high">
+              <img
+                src={expandedPlacePhoto.url}
+                alt={expandedPlacePhoto.title}
+                className="w-full max-h-[60vh] object-contain mx-auto"
+              />
+            </div>
           </div>
         </div>
       )}

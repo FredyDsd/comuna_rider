@@ -30,6 +30,8 @@ comuna_rider/
 │   │   └── AuthContext.jsx  # Sesión Supabase Auth, roles, compresión de avatar 360x360
 │   ├── lib/
 │   │   ├── errorUtils.js    # Traducción de errores, fetchWithTimeout y client_error_logs
+│   │   ├── placeMatchUtils.js # Detección de duplicados, ventana 15m y constantes de lugares
+│   │   ├── placePhotoStorage.js # Compresión y carga/borrado en bucket map-place-photos
 │   │   ├── sosUtils.js      # Utilidades SOS: parseo/vigencia, IDs vistos y WhatsApp
 │   │   ├── supabase.js      # Cliente Supabase (.env; sin override localStorage en PROD)
 │   │   └── useModalBackHandler.js # Cierre limpio de modales con botón Atrás móvil
@@ -43,9 +45,11 @@ comuna_rider/
 │   ├── index.css
 │   └── main.jsx
 ├── supabase/
-│   ├── schema.sql               # Esquema canónico endurecido (RLS, triggers, índices)
-│   ├── migration_hardening.sql  # Migración incremental segura para BD existente
-│   └── rollback_hardening.sql   # Reversión de emergencia de triggers/políticas
+│   ├── schema.sql                  # Esquema canónico endurecido (RLS, triggers, Storage, índices)
+│   ├── migration_hardening.sql     # Migración incremental segura para BD existente
+│   ├── migration_map_places.sql    # Migración inicial V1 de map_places
+│   ├── migration_map_places_v2.sql # Migración incremental V2 (Storage, reportes, triggers)
+│   └── rollback_hardening.sql      # Reversión de emergencia de triggers/políticas
 ├── tests/
 │   └── hardening.test.mjs   # Suite de pruebas automatizadas (node:test)
 ├── proyecto/                # Documentación viva del proyecto (CONTEXTO, DESICIONES, SEGURIDAD, FASES, PRUEBAS...)
@@ -74,6 +78,6 @@ VITE_SUPABASE_ANON_KEY=tu_anon_key_aqui
 
 ## Reglas Operativas Clave
 - Los visitantes no logueados solo leen capas públicas del mapa (`gruas`, `lluvia`, `gomeria`), sin acceder a PII (`profiles`), `Turnos`, `Novedades`, `Feria` ni `SOS`.
-- Cada escritura en `alerts`, `shifts`, `directory_items` y `announcements` requiere autenticación en Supabase, queda trazada con `user_id` y está validada por RLS y triggers en PostgreSQL.
+- Cada escritura en `alerts`, `map_places`, `map_place_notes`, `map_place_reports`, `shifts`, `directory_items` y `announcements` requiere autenticación en Supabase, queda trazada con `user_id`/`reporter_id` y está validada por RLS y triggers en PostgreSQL.
 - Toda regla vigente de negocio y UX se consulta en `proyecto/DESICIONES.md`.
 - El checklist de hardening, pendientes pre-público abierto y manual de contingencia se consultan en `proyecto/SEGURIDAD.md`.

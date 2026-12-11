@@ -144,6 +144,7 @@ export function findPotentialDuplicates(
 
 /**
  * Detecta errores de tabla inexistente o cache de esquema aún sin migrar en Supabase.
+ * No clasifica errores de RLS o constraints que mencionen "map_places" como tabla faltante.
  */
 export function isMissingRelationError(err) {
   if (!err) return false;
@@ -151,16 +152,49 @@ export function isMissingRelationError(err) {
   if (code === '42P01' || code === 'PGRST205') return true;
   const msg = String(err.message || err.details || err.hint || '').toLowerCase();
   return (
-    msg.includes('map_places') ||
-    msg.includes('does not exist') ||
+    (msg.includes('does not exist') && msg.includes('relation')) ||
+    msg.includes('could not find the table') ||
     msg.includes('schema cache')
   );
 }
 
 export const PLACE_EDIT_WINDOW_MS = 15 * 60 * 1000;
+export const PERMANENT_PLACE_LAYERS = ['gomerias', 'negocios', 'clientes'];
+export const PLACE_NOTE_MAX_LENGTH = 400;
+
+export const BUSINESS_TAGS = [
+  'Rotisería',
+  'Pizzería',
+  'Hamburguesería',
+  'Farmacia',
+  'Kiosco / Bebidas',
+  'Café / Heladería',
+  'Otro rubro',
+];
+
+export const PLACE_REPORT_REASONS = [
+  { id: 'cerrado', label: 'Ya cerró / No existe más' },
+  { id: 'ubicacion_erronea', label: 'Ubicación o dirección incorrecta' },
+  { id: 'datos_personales', label: 'Datos personales / Teléfono privado' },
+  { id: 'duplicado', label: 'Punto duplicado en el mapa' },
+  { id: 'contenido_indebido', label: 'Contenido ofensivo o falso' },
+  { id: 'otro', label: 'Otro motivo' },
+];
 
 /**
- * Minutos restantes dentro de la ventana de edición/borrado para el autor de un negocio.
+ * Indica si un lugar ya recibió notas de terceros (otros cadetes o cuentas distintas al autor).
+ */
+export function hasThirdPartyNotes(item) {
+  if (!item || !Array.isArray(item.comments) || item.comments.length === 0) return false;
+  return item.comments.some((note) => {
+    if (!note) return false;
+    if (item.user_id == null) return true;
+    return note.user_id == null || note.user_id !== item.user_id;
+  });
+}
+
+/**
+ * Minutos restantes dentro de la ventana de edición/borrado para el autor de un lugar permanente.
  */
 export function getPlaceEditRemainingMinutes(
   item,
@@ -174,7 +208,8 @@ export function getPlaceEditRemainingMinutes(
 }
 
 /**
- * Un admin siempre puede editar; el autor puede editar su negocio solo durante 15 minutos.
+ * Un admin siempre puede editar; el autor puede editar su gomería, negocio o cliente
+ * dentro de los primeros 15 minutos siempre que no existan notas de terceros.
  */
 export function canUserEditPlace(
   item,
@@ -183,14 +218,15 @@ export function canUserEditPlace(
   if (isAdmin) return Boolean(item);
   if (!item || !userId) return false;
   return (
-    item.layer === 'negocios' &&
+    PERMANENT_PLACE_LAYERS.includes(item.layer) &&
     item.user_id === userId &&
+    !hasThirdPartyNotes(item) &&
     getPlaceEditRemainingMinutes(item, nowMs, windowMs) > 0
   );
 }
 
 /**
- * Regla de borrado para lugares permanentes: misma ventana de 15 minutos en negocios o Admin.
+ * Regla de borrado para lugares permanentes: misma ventana de 15 minutos sin notas ajenas, o Admin.
  */
 export function canUserDeletePlace(item, opts) {
   return canUserEditPlace(item, opts);

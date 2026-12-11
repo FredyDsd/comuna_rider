@@ -94,14 +94,16 @@ function isSafePinImageUrl(url) {
 }
 
 function createPinIcon(type = 'critical', isTemp = false, imageUrl = '') {
-  if (!isTemp && type === 'negocios' && isSafePinImageUrl(imageUrl)) {
+  if (!isTemp && (type === 'negocios' || type === 'gomerias') && isSafePinImageUrl(imageUrl)) {
+    const borderColor = type === 'gomerias' ? '#00b67a' : '#005A7D';
+    const bgColor = type === 'gomerias' ? '#D1FAE5' : '#E0F2FE';
     return L.divIcon({
       className: 'custom-jujuy-pin',
       html: `<div style="width:42px;height:48px;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;filter:drop-shadow(0 4px 8px rgba(15,23,42,0.38));">
-          <div style="width:40px;height:40px;border-radius:12px;border:2.5px solid #005A7D;box-shadow:0 0 0 2px #ffffff;overflow:hidden;background:#E0F2FE;">
-            <img src="${escapeHtml(imageUrl)}" alt="Foto del negocio" style="width:100%;height:100%;object-fit:cover;display:block;" />
+          <div style="width:40px;height:40px;border-radius:12px;border:2.5px solid ${borderColor};box-shadow:0 0 0 2px #ffffff;overflow:hidden;background:${bgColor};">
+            <img src="${escapeHtml(imageUrl)}" alt="Foto del lugar" style="width:100%;height:100%;object-fit:cover;display:block;" />
           </div>
-          <div style="width:0;height:0;border-left:6px solid transparent;border-right:6px solid transparent;border-top:7px solid #005A7D;margin-top:-1px;"></div>
+          <div style="width:0;height:0;border-left:6px solid transparent;border-right:6px solid transparent;border-top:7px solid ${borderColor};margin-top:-1px;"></div>
         </div>`,
       iconSize: [42, 48],
       iconAnchor: [21, 48],
@@ -200,48 +202,62 @@ function buildPinPopupHtml(item) {
   if (item.type === 'gomerias') {
     const cleanDigits = (item.phone || '').replace(/\D/g, '');
     const safeTel = cleanDigits ? `+${cleanDigits}` : '';
-    return `<div style="font-family: 'Plus Jakarta Sans', sans-serif; min-width: 190px;">
-      <div style="font-size: 10px; font-weight: 800; color: ${badgeColor}; text-transform: uppercase;">${escapeHtml(item.badge || 'Gomería / Taller')}</div>
+    const notesCount = Array.isArray(item.comments) ? item.comments.length : 0;
+    const statusLabel = item.verified ? 'Verificada' : 'Sin verificar';
+    const photoHtml = isSafePinImageUrl(item.imageUrl)
+      ? `<img src="${escapeHtml(item.imageUrl)}" alt="${escapeHtml(item.title)}" style="width:100%;max-height:100px;object-fit:cover;border-radius:10px;margin-top:6px;display:block;" />`
+      : '';
+    const mapsHref =
+      typeof item.lat === 'number' && typeof item.lng === 'number'
+        ? `https://maps.google.com/?q=${item.lat},${item.lng}`
+        : `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+            `${item.title} ${item.address || ''} Jujuy`
+          )}`;
+    return `<div style="font-family: 'Plus Jakarta Sans', sans-serif; min-width: 195px; max-width: 240px;">
+      <div style="font-size: 10px; font-weight: 800; color: ${badgeColor}; text-transform: uppercase;">${escapeHtml(item.badge || 'Gomería / Taller')} • ${statusLabel}${notesCount > 0 ? ` • ${notesCount} notas` : ''}</div>
       <div style="font-size: 13px; font-weight: 800; color: #151c27; margin-top: 2px;">${escapeHtml(item.title)}</div>
+      ${photoHtml}
       <div style="font-size: 11px; color: #575e70; margin-top: 3px;">${escapeHtml(item.address || item.desc)}</div>
       <div style="font-size: 11px; font-weight: 700; color: #151c27; margin-top: 4px;">🕒 ${escapeHtml(item.hours || 'Consultar horario')}</div>
-      ${
-        safeTel
-          ? `<div style="margin-top: 6px; display: flex; gap: 6px;">
-              <a href="tel:${safeTel}" style="font-size: 11px; font-weight: 800; color: #00b67a; text-decoration: none;">📞 Llamar</a>
-              <a href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
-                `${item.title} ${item.address || ''} Jujuy`
-              )}" target="_blank" rel="noopener noreferrer" style="font-size: 11px; font-weight: 800; color: #0284c7; text-decoration: none;">🗺️ Maps</a>
-            </div>`
-          : ''
-      }
+      <div style="margin-top: 6px; display: flex; gap: 10px; flex-wrap: wrap;">
+        ${
+          safeTel
+            ? `<a href="tel:${safeTel}" style="font-size: 11px; font-weight: 800; color: #00b67a; text-decoration: none;">📞 Llamar</a>`
+            : ''
+        }
+        <a href="${mapsHref}" target="_blank" rel="noopener noreferrer" style="font-size: 11px; font-weight: 800; color: #0284c7; text-decoration: none;">🗺️ Maps</a>
+      </div>
     </div>`;
   }
 
   if (item.type === 'negocios') {
-    const lastComment =
-      Array.isArray(item.comments) && item.comments.length > 0
-        ? item.comments[item.comments.length - 1]
-        : null;
+    const commentsArr = Array.isArray(item.comments) ? item.comments : [];
+    const lastComment = commentsArr.length > 0 ? commentsArr[commentsArr.length - 1] : null;
     const cleanDigits = (item.phone || '').replace(/\D/g, '');
     const safeTel = cleanDigits ? `+${cleanDigits}` : '';
+    const statusLabel = item.verified ? 'Verificado' : 'Sin verificar';
     const photoHtml = isSafePinImageUrl(item.imageUrl)
       ? `<img src="${escapeHtml(item.imageUrl)}" alt="${escapeHtml(item.title)}" style="width:100%;max-height:110px;object-fit:cover;border-radius:10px;margin-top:6px;display:block;" />`
       : '';
     return `<div style="font-family: 'Plus Jakarta Sans', sans-serif; min-width: 195px; max-width: 240px;">
-      <div style="font-size: 10px; font-weight: 800; color: ${badgeColor}; text-transform: uppercase;">${escapeHtml(item.badge || '🏪 Local / Negocio')} • ${item.reportsCount ?? item.confirmCount ?? 1} reportes</div>
+      <div style="font-size: 10px; font-weight: 800; color: ${badgeColor}; text-transform: uppercase;">${escapeHtml(item.tag || item.badge || '🏪 Local / Negocio')} • ${commentsArr.length} notas • ${statusLabel}</div>
       <div style="font-size: 13px; font-weight: 800; color: #151c27; margin-top: 2px;">${escapeHtml(item.title)}</div>
       ${photoHtml}
+      ${item.address ? `<div style="font-size: 11px; color: #575e70; margin-top: 3px;">📍 ${escapeHtml(item.address)}</div>` : ''}
+      ${item.hours && item.hours !== 'Consultar horario' ? `<div style="font-size: 11px; font-weight: 700; color: #151c27; margin-top: 2px;">🕒 ${escapeHtml(item.hours)}</div>` : ''}
       <div style="font-size: 11px; color: #575e70; margin-top: 4px;">${
         lastComment
           ? `<strong>${escapeHtml(lastComment.author)}:</strong> ${escapeHtml(lastComment.text)}`
           : escapeHtml(item.desc || 'Local registrado por delivery.')
       }</div>
-      ${
-        safeTel
-          ? `<div style="margin-top: 6px;"><a href="tel:${safeTel}" style="font-size: 11px; font-weight: 800; color: #005A7D; text-decoration: none;">📞 Llamar (${escapeHtml(item.phone)})</a></div>`
-          : ''
-      }
+      <div style="margin-top: 6px; display: flex; gap: 10px; flex-wrap: wrap;">
+        ${
+          safeTel
+            ? `<a href="tel:${safeTel}" style="font-size: 11px; font-weight: 800; color: #005A7D; text-decoration: none;">📞 Llamar</a>`
+            : ''
+        }
+        <a href="https://maps.google.com/?q=${item.lat},${item.lng}" target="_blank" rel="noopener noreferrer" style="font-size: 11px; font-weight: 800; color: #0284c7; text-decoration: none;">🗺️ Maps</a>
+      </div>
     </div>`;
   }
 
@@ -250,8 +266,9 @@ function buildPinPopupHtml(item) {
       Array.isArray(item.comments) && item.comments.length > 0
         ? item.comments[item.comments.length - 1]
         : null;
-    return `<div style="font-family: 'Plus Jakarta Sans', sans-serif; min-width: 195px;">
-      <div style="font-size: 10px; font-weight: 800; color: ${badgeColor}; text-transform: uppercase;">${escapeHtml(item.tag || item.badge || 'Historial')} • ${item.reportsCount ?? item.confirmCount ?? 1} reportes</div>
+    const statusLabel = item.verified ? 'Verificado' : 'Sin verificar';
+    return `<div style="font-family: 'Plus Jakarta Sans', sans-serif; min-width: 195px; max-width: 240px;">
+      <div style="font-size: 10px; font-weight: 800; color: ${badgeColor}; text-transform: uppercase;">${escapeHtml(item.tag || item.badge || 'Historial')} • ${item.reportsCount ?? item.confirmCount ?? 1} reportes • ${statusLabel}</div>
       <div style="font-size: 13px; font-weight: 800; color: #151c27; margin-top: 2px;">${escapeHtml(item.title)}</div>
       <div style="font-size: 11px; color: #575e70; margin-top: 4px;">${
         lastComment
@@ -288,6 +305,7 @@ export default function JujuyMap({
   userGpsCoords = null,
   alerts = [],
   isPlacingPin = false,
+  placingInitialCoords = null,
   placingBottomOffset = 140,
   onPinPlaced,
   onCancelPlacing,
@@ -452,8 +470,16 @@ export default function JujuyMap({
 
     if (!isPlacingPin) return;
 
-    const center = map.getCenter();
-    const marker = L.marker([center.lat, center.lng], {
+    const initialCenter =
+      Array.isArray(placingInitialCoords) &&
+      typeof placingInitialCoords[0] === 'number' &&
+      typeof placingInitialCoords[1] === 'number'
+        ? L.latLng(placingInitialCoords[0], placingInitialCoords[1])
+        : map.getCenter();
+    if (Array.isArray(placingInitialCoords)) {
+      map.setView(initialCenter, Math.max(map.getZoom(), 16));
+    }
+    const marker = L.marker([initialCenter.lat, initialCenter.lng], {
       icon: createPinIcon('temp', true),
       draggable: true,
       autoPan: true,
@@ -472,7 +498,7 @@ export default function JujuyMap({
         tempMarkerRef.current = null;
       }
     };
-  }, [isPlacingPin]);
+  }, [isPlacingPin, placingInitialCoords]);
 
   const handleConfirmCurrentCenterPin = () => {
     const marker = tempMarkerRef.current;

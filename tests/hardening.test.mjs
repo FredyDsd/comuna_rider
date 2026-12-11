@@ -17,10 +17,23 @@ import {
   normalizePhoneDigits,
   findPotentialDuplicates,
   isMissingRelationError,
+  hasThirdPartyNotes,
   getPlaceEditRemainingMinutes,
   canUserEditPlace,
   canUserDeletePlace,
 } from '../src/lib/placeMatchUtils.js';
+import {
+  isPlacePhotoStorageUrl,
+  extractPlacePhotoPath,
+} from '../src/lib/placePhotoStorage.js';
+import {
+  isNightTime,
+  getWelcomeSplashAsset,
+  hasOAuthCallbackParams,
+  isGateVerified,
+  markGateVerified,
+} from '../src/lib/welcomeGateUtils.js';
+import { verifyTurnstileToken } from '../api/verify-turnstile.js';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const readRepoFile = (relPath) => fs.readFileSync(path.join(ROOT_DIR, relPath), 'utf8');
@@ -105,18 +118,26 @@ test('SQL schema y migración endurecen RLS, triggers anti-escalada e índices',
     assert.doesNotMatch(sql, /create policy "Directorio y mercado visible para todos"\s+on public\.directory_items for select\s+using \(true\)/i);
   }
 
-  for (const mapSqlPath of ['supabase/schema.sql', 'supabase/migration_map_places.sql']) {
+  for (const mapSqlPath of ['supabase/schema.sql', 'supabase/migration_map_places_v2.sql']) {
     const mapSql = readRepoFile(mapSqlPath);
-    assert.match(mapSql, /create table if not exists public\.map_places/i);
-    assert.match(mapSql, /create table if not exists public\.map_place_notes/i);
-    assert.match(mapSql, /\bimage_url\s+text\b/i);
+    assert.match(mapSql, /map_places/i);
+    assert.match(mapSql, /create table if not exists public\.map_place_reports/i);
     assert.match(mapSql, /chk_map_places_image_safe/i);
+    assert.match(mapSql, /create or replace function public\.enforce_map_place_insert_security\(\)/i);
     assert.match(mapSql, /create or replace function public\.enforce_map_place_update_security\(\)/i);
+    assert.match(mapSql, /create or replace function public\.enforce_map_place_note_insert_security\(\)/i);
+    assert.match(mapSql, /create or replace function public\.enforce_map_place_report_insert_security\(\)/i);
+    assert.match(mapSql, /create or replace function public\.map_place_has_third_party_notes\(/i);
+    assert.match(mapSql, /create or replace function public\.recalculate_map_place_stats\(/i);
     assert.match(mapSql, /create or replace function public\.sync_map_place_on_note_insert\(\)/i);
-    assert.match(mapSql, /place_type in \('negocio', 'cliente'\)\s+and public\.current_user_is_cadete\(\)/i);
+    assert.match(mapSql, /create or replace function public\.sync_map_place_on_note_delete\(\)/i);
+    assert.match(mapSql, /app\.map_places_sync/i);
+    assert.match(mapSql, /pg_trigger_depth\(\)/i);
+    assert.match(mapSql, /on delete set null/i);
+    assert.match(mapSql, /map-place-photos/i);
     assert.match(mapSql, /interval '15 minutes'/i);
-    assert.match(mapSql, /Autor edita dentro de 15 min o admin edita/);
-    assert.match(mapSql, /Autor borra negocio en 15 min o admin borra/);
+    assert.match(mapSql, /Autor edita en 15 min sin notas ajenas o admin edita/);
+    assert.match(mapSql, /Autor borra en 15 min sin notas ajenas o admin borra/);
   }
 });
 
@@ -295,59 +316,200 @@ test('placeMatchUtils: detecta duplicados por cercanía, teléfono y nombre sin 
   });
   assert.equal(none.length, 0);
 
-  // Detección de tabla faltante o esquema sin migrar
+  // Detección de tabla faltante o esquema sin migrar (sin falsos positivos de RLS/CHECK)
   assert.equal(isMissingRelationError({ code: '42P01' }), true);
   assert.equal(isMissingRelationError({ code: 'PGRST205' }), true);
   assert.equal(
     isMissingRelationError({ message: "Could not find the table 'public.map_places' in the schema cache" }),
     true
   );
+  assert.equal(
+    isMissingRelationError({
+      code: '42501',
+      message: 'new row violates row-level security policy for table "map_places"',
+    }),
+    false
+  );
+  assert.equal(
+    isMissingRelationError({
+      code: '23514',
+      message: 'new row for relation "map_places" violates check constraint "chk_map_places_title_len"',
+    }),
+    false
+  );
   assert.equal(isMissingRelationError({ code: '42501', message: 'permission denied' }), false);
   assert.equal(isMissingRelationError(null), false);
 
-  // Ventana de 15 minutos para editar/borrar negocios por el autor; luego solo Admin
+  // Ventana de 15 minutos en los 3 tipos permanentes siempre que no existan notas de terceros
   const baseMs = 1_700_000_000_000;
-  const negocioItem = {
-    id: 'neg-1',
-    layer: 'negocios',
-    user_id: 'rider-1',
-    createdAtMs: baseMs,
-  };
-  assert.equal(getPlaceEditRemainingMinutes(negocioItem, baseMs + 5 * 60 * 1000), 10);
-  assert.equal(getPlaceEditRemainingMinutes(negocioItem, baseMs + 16 * 60 * 1000), 0);
+  for (const layer of ['gomerias', 'negocios', 'clientes']) {
+    const placeItem = {
+      id: `place-${layer}`,
+      layer,
+      user_id: 'rider-1',
+      createdAtMs: baseMs,
+      comments: [{ id: 'n-own', user_id: 'rider-1', text: 'Nota propia' }],
+    };
 
+    assert.equal(hasThirdPartyNotes(placeItem), false);
+    assert.equal(getPlaceEditRemainingMinutes(placeItem, baseMs + 5 * 60 * 1000), 10);
+    assert.equal(getPlaceEditRemainingMinutes(placeItem, baseMs + 16 * 60 * 1000), 0);
+
+    assert.equal(
+      canUserEditPlace(placeItem, {
+        userId: 'rider-1',
+        isAdmin: false,
+        nowMs: baseMs + 5 * 60 * 1000,
+      }),
+      true
+    );
+    assert.equal(
+      canUserDeletePlace(placeItem, {
+        userId: 'rider-1',
+        isAdmin: false,
+        nowMs: baseMs + 16 * 60 * 1000,
+      }),
+      false
+    );
+    assert.equal(
+      canUserEditPlace(placeItem, {
+        userId: 'rider-2',
+        isAdmin: false,
+        nowMs: baseMs + 2 * 60 * 1000,
+      }),
+      false
+    );
+
+    const withOtherNote = {
+      ...placeItem,
+      comments: [...placeItem.comments, { id: 'n-other', user_id: 'rider-2', text: 'Nota ajena' }],
+    };
+    assert.equal(hasThirdPartyNotes(withOtherNote), true);
+    assert.equal(
+      canUserEditPlace(withOtherNote, {
+        userId: 'rider-1',
+        isAdmin: false,
+        nowMs: baseMs + 2 * 60 * 1000,
+      }),
+      false
+    );
+    assert.equal(
+      canUserDeletePlace(withOtherNote, {
+        userId: 'rider-1',
+        isAdmin: false,
+        nowMs: baseMs + 2 * 60 * 1000,
+      }),
+      false
+    );
+    assert.equal(
+      canUserEditPlace(withOtherNote, {
+        userId: 'admin-1',
+        isAdmin: true,
+        nowMs: baseMs + 60 * 60 * 1000,
+      }),
+      true
+    );
+  }
+});
+
+test('placePhotoStorage: valida URLs del bucket map-place-photos y rechaza orígenes externos', () => {
+  const validUrl =
+    'https://rxxuekukdkqbdjhvrjla.supabase.co/storage/v1/object/public/map-place-photos/11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222.jpg';
+  assert.equal(isPlacePhotoStorageUrl(validUrl), true);
   assert.equal(
-    canUserEditPlace(negocioItem, {
-      userId: 'rider-1',
-      isAdmin: false,
-      nowMs: baseMs + 5 * 60 * 1000,
-    }),
-    true
+    extractPlacePhotoPath(validUrl),
+    '11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222.jpg'
   );
-  assert.equal(
-    canUserDeletePlace(negocioItem, {
-      userId: 'rider-1',
-      isAdmin: false,
-      nowMs: baseMs + 16 * 60 * 1000,
+
+  assert.equal(isPlacePhotoStorageUrl('https://evil.example.com/foto.jpg'), false);
+  assert.equal(isPlacePhotoStorageUrl('data:image/jpeg;base64,/9j/4AAQ'), false);
+  assert.equal(extractPlacePhotoPath('https://evil.example.com/foto.jpg'), null);
+});
+
+test('welcomeGate: imágenes WebP optimizadas y selección adaptativa día/noche + OAuth', () => {
+  for (const webpPath of ['public/login-dia.webp', 'public/login-noche.webp']) {
+    const buf = fs.readFileSync(path.join(ROOT_DIR, webpPath));
+    assert.equal(buf.subarray(0, 4).toString('ascii'), 'RIFF', `${webpPath} sin cabecera RIFF`);
+    assert.equal(buf.subarray(8, 12).toString('ascii'), 'WEBP', `${webpPath} sin firma WEBP`);
+  }
+
+  for (const hour of [6, 14, 19]) {
+    const date = new Date(2026, 11, 11, hour, hour === 19 ? 59 : 0, 0);
+    assert.equal(isNightTime(date), false);
+    const asset = getWelcomeSplashAsset(date);
+    assert.equal(asset.theme, 'dia');
+    assert.equal(asset.imageSrc, '/login-dia.webp');
+  }
+
+  for (const hour of [20, 23, 0, 5]) {
+    const date = new Date(2026, 11, 11, hour, hour === 5 ? 59 : 45, 0);
+    assert.equal(isNightTime(date), true);
+    const asset = getWelcomeSplashAsset(date);
+    assert.equal(asset.theme, 'noche');
+    assert.equal(asset.imageSrc, '/login-noche.webp');
+  }
+
+  assert.equal(hasOAuthCallbackParams({ search: '', hash: '#access_token=abc&token_type=bearer' }), true);
+  assert.equal(hasOAuthCallbackParams({ search: '?code=oauth-123', hash: '' }), true);
+  assert.equal(hasOAuthCallbackParams({ search: '?error_description=denied', hash: '' }), true);
+  assert.equal(hasOAuthCallbackParams({ search: '?tab=mapa', hash: '#top' }), false);
+  assert.equal(hasOAuthCallbackParams(null), false);
+
+  const mem = new Map();
+  const mockStorage = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => mem.set(k, v),
+  };
+  assert.equal(isGateVerified(mockStorage), false);
+  assert.equal(markGateVerified(mockStorage), true);
+  assert.equal(isGateVerified(mockStorage), true);
+});
+
+test('api/verify-turnstile: valida token con Cloudflare, rechaza inválidos y falla cerrado en producción', async () => {
+  const missingRes = await verifyTurnstileToken({ token: '   ', isProduction: false });
+  assert.equal(missingRes.ok, false);
+  assert.equal(missingRes.status, 400);
+
+  const noSecretProd = await verifyTurnstileToken({
+    token: 'tok-valid',
+    secretKey: '',
+    isProduction: true,
+  });
+  assert.equal(noSecretProd.ok, false);
+  assert.equal(noSecretProd.status, 503);
+
+  let capturedBody = '';
+  const okRes = await verifyTurnstileToken({
+    token: 'tok-valid',
+    remoteIp: '190.1.2.3',
+    secretKey: 'secret-test',
+    isProduction: true,
+    fetchImpl: async (_url, opts) => {
+      capturedBody = opts.body;
+      return {
+        ok: true,
+        json: async () => ({ success: true }),
+      };
+    },
+  });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.status, 200);
+  assert.match(capturedBody, /secret=secret-test/);
+  assert.match(capturedBody, /response=tok-valid/);
+  assert.match(capturedBody, /remoteip=190\.1\.2\.3/);
+
+  const rejectRes = await verifyTurnstileToken({
+    token: 'tok-bad',
+    secretKey: 'secret-test',
+    isProduction: true,
+    fetchImpl: async () => ({
+      ok: true,
+      json: async () => ({ success: false, 'error-codes': ['invalid-input-response'] }),
     }),
-    false
-  );
-  assert.equal(
-    canUserEditPlace(negocioItem, {
-      userId: 'rider-2',
-      isAdmin: false,
-      nowMs: baseMs + 2 * 60 * 1000,
-    }),
-    false
-  );
-  assert.equal(
-    canUserEditPlace(negocioItem, {
-      userId: 'admin-1',
-      isAdmin: true,
-      nowMs: baseMs + 60 * 60 * 1000,
-    }),
-    true
-  );
+  });
+  assert.equal(rejectRes.ok, false);
+  assert.equal(rejectRes.status, 403);
+  assert.deepEqual(rejectRes.codes, ['invalid-input-response']);
 });
 
 

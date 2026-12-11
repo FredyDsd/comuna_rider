@@ -1,7 +1,13 @@
-import React, { Suspense, lazy } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import Layout from './components/Layout';
+import WelcomeGate from './components/WelcomeGate';
+import {
+  hasOAuthCallbackParams,
+  isGateVerified,
+  markGateVerified,
+} from './lib/welcomeGateUtils';
 
 const MapaPage = lazy(() => import('./pages/MapaPage'));
 const TurnosPage = lazy(() => import('./pages/TurnosPage'));
@@ -39,6 +45,21 @@ function AdminOnlyRoute({ children }) {
 }
 
 export default function App() {
+  const [gatePassed, setGatePassed] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return hasOAuthCallbackParams(window.location) || isGateVerified();
+  });
+
+  useEffect(() => {
+    if (typeof window !== 'undefined' && hasOAuthCallbackParams(window.location)) {
+      markGateVerified();
+    }
+  }, []);
+
+  if (!gatePassed) {
+    return <WelcomeGate onVerified={() => setGatePassed(true)} />;
+  }
+
   return (
     <AuthProvider>
       <BrowserRouter>

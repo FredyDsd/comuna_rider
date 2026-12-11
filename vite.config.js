@@ -1,6 +1,7 @@
 import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 import { fetchRiderNews } from './api/noticias.js';
+import { verifyTurnstileToken } from './api/verify-turnstile.js';
 
 const SUPABASE_URL_REGEX = /^https:\/\/[a-z0-9-]+\.supabase\.co$/i;
 
@@ -60,9 +61,63 @@ function localNoticiasApiPlugin() {
   };
 }
 
+function localTurnstileApiPlugin(mode) {
+  return {
+    name: 'local-turnstile-api',
+    configureServer(server) {
+      server.middlewares.use('/api/verify-turnstile', async (req, res) => {
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+
+        if (req.method !== 'POST') {
+          res.statusCode = 405;
+          res.end(JSON.stringify({ ok: false, error: 'Método no permitido' }));
+          return;
+        }
+
+        try {
+          const chunks = [];
+          let total = 0;
+          for await (const chunk of req) {
+            total += chunk.length;
+            if (total > 16 * 1024) {
+              res.statusCode = 400;
+              res.end(JSON.stringify({ ok: false, error: 'Cuerpo demasiado grande.' }));
+              return;
+            }
+            chunks.push(chunk);
+          }
+
+          const rawBody = chunks.length > 0 ? Buffer.concat(chunks).toString('utf8') : '{}';
+          const parsedBody = JSON.parse(rawBody);
+          const env = loadEnv(mode, process.cwd(), '');
+          const xff = req.headers['x-forwarded-for'];
+          const remoteIp =
+            typeof xff === 'string' && xff.trim()
+              ? xff.split(',')[0].trim()
+              : req.socket?.remoteAddress || '';
+
+          const result = await verifyTurnstileToken({
+            token: parsedBody?.token,
+            remoteIp,
+            secretKey: env.TURNSTILE_SECRET_KEY,
+            isProduction: false,
+          });
+
+          res.statusCode = result.status;
+          res.end(JSON.stringify(result));
+        } catch {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ ok: false, error: 'Cuerpo de solicitud inválido.' }));
+        }
+      });
+    },
+  };
+}
+
 // https://vitejs.dev/config/
 export default defineConfig(({ mode }) => ({
-  plugins: [react(), validateEnvPlugin(mode), localNoticiasApiPlugin()],
+  plugins: [react(), validateEnvPlugin(mode), localNoticiasApiPlugin(), localTurnstileApiPlugin(mode)],
   build: {
     rolldownOptions: {
       output: {

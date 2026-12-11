@@ -78,3 +78,14 @@
 - **API y Entorno (`api/noticias.js`, `src/lib/supabase.js`, `vite.config.js`):** Validación anti-SSRF (`isSafePublicHttpUrl`), lectura acotada de HTML (`48 KB`), caché en memoria de 5 min, bloqueo de override `localStorage` en producción y validación de `.env` en build.
 - **Resiliencia, Datos Reales y Validación:** Eliminación de `seeds` y teléfonos ficticios cuando Supabase está configurado, queries paginadas/filtradas, lectura fresca antes de actualizar JSON `extra`, preservación de `address` en `buildUpdatedSosExtra`, timeouts con `AbortController`, bloqueo de doble clic, mensajes en español (`toFriendlyErrorMessage`) y cierre de modales con botón Atrás (`useModalBackHandler`).
 - **PWA, iOS y Rendimiento:** Íconos PNG `180x180`, `192x192`, `512x512`, `sw.js` v2 con fallback SPA sin cachear `/api/` ni errores, headers defensivos en `vercel.json`, `font-size: 16px` en móvil para evitar zoom en iOS, safe-areas en `Layout.jsx`/`MapaPage.jsx`, `ErrorBoundary`, code-splitting con `React.lazy()` + Rolldown chunks (`< 260 KB`) y tabla `client_error_logs` + suite `tests/hardening.test.mjs`.
+
+---
+
+### ✅ Fase 9 - Endurecimiento V2, Storage y Moderación de `map_places` (COMPLETADA)
+- **Migración SQL Incremental V2 (`supabase/migration_map_places_v2.sql` + `schema.sql`):**
+  - Resolución de colisión de triggers (`app.map_places_sync` + `pg_trigger_depth()`) para que cadetes Nivel 2+ agreguen y borren notas libremente.
+  - Triggers `BEFORE INSERT` anti-spoofing + rate limits en `map_places`, `map_place_notes` y `map_place_reports`, `ON DELETE SET NULL` en `user_id`, privacidad retroactiva en `cliente` (sin teléfono ni foto) y limpieza en `alerts` de filas ya migradas.
+  - Ventana de 15 min (edición, borrado y ajuste de pin) unificada para los 3 tipos (`gomeria`, `negocio`, `cliente`) mientras no existan notas de terceros; `verified = false` por defecto con auto-verificación al alcanzar 3 autores distintos.
+- **Storage (`map-place-photos` + `src/lib/placePhotoStorage.js`):** Fotos comprimidas de negocios y gomerías servidas desde Supabase Storage con limpieza automática al editar o borrar.
+- **UX Mapa y Moderación (`MapaPage.jsx`, `JujuyMap.jsx`, `PerfilPage.jsx`, `placeMatchUtils.js`):**
+  - Retiro del fallback legacy a `alerts`, fix de `isMissingRelationError`, verificación `.select('id')` en mutaciones, memoización para evitar cierre de popups, formularios completos (`address`, `hours`, `tag`), notas de hasta 400 caracteres en los 3 tipos, reportes comunitarios (`map_place_reports`) y nueva pestaña **"Lugares"** en `/moderador`.
