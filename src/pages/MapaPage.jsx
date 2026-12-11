@@ -718,14 +718,13 @@ export default function MapaPage() {
 
   // Sistema SOS completo (Exclusivo canUseCadeteTools)
   const [isSosModalOpen, setIsSosModalOpen] = useState(false);
-  const [selectedSosOption, setSelectedSosOption] = useState(SOS_OPTIONS[2]); // default pinchadura
+  const [sosCategory, setSosCategory] = useState(null); // null | 'grave' | 'mecanico'
+  const [selectedSosOption, setSelectedSosOption] = useState(null);
   const [sosNote, setSosNote] = useState('');
-  const [sosPhone, setSosPhone] = useState('+54 9 388 ');
-  const [isEditingSosPhone, setIsEditingSosPhone] = useState(false);
+  const [sosPhone, setSosPhone] = useState('');
   const [sosCoords, setSosCoords] = useState(null);
   const [sosAddress, setSosAddress] = useState('');
   const [gpsStatus, setGpsStatus] = useState('idle'); // 'idle' | 'locating' | 'ready' | 'manual' | 'error'
-  const [gpsErrorMsg, setGpsErrorMsg] = useState('');
   const [isPickingSosOnMap, setIsPickingSosOnMap] = useState(false);
   const [sendingSos, setSendingSos] = useState(false);
   const [lastSentSos, setLastSentSos] = useState(null);
@@ -792,11 +791,17 @@ export default function MapaPage() {
     setEditingPlace(null);
   }, [savingEditPlace, editImage, editingPlace]);
 
+  const closeSosModal = useCallback(() => {
+    if (sendingSos) return;
+    setIsSosModalOpen(false);
+    setSosCategory(null);
+    setSelectedSosOption(null);
+    setSosNote('');
+  }, [sendingSos]);
+
   useModalBackHandler(isPlacingPin, handleCancelPlacing);
   useModalBackHandler(isReportModalOpen, closeReportModal);
-  useModalBackHandler(Boolean(isSosModalOpen && canUseCadeteTools), () => {
-    if (!sendingSos) setIsSosModalOpen(false);
-  });
+  useModalBackHandler(Boolean(isSosModalOpen && canUseCadeteTools), closeSosModal);
   useModalBackHandler(Boolean(zoomedPlacePhoto), () => setZoomedPlacePhoto(null));
   useModalBackHandler(Boolean(editingPlace), closeEditModal);
   useModalBackHandler(Boolean(reportingTarget), () => !submittingPlaceReport && setReportingTarget(null));
@@ -1445,7 +1450,6 @@ export default function MapaPage() {
       setIsPickingSosOnMap(false);
       setSosCoords({ lat: coords.lat, lng: coords.lng, accuracy: null });
       setGpsStatus('manual');
-      setGpsErrorMsg('');
       setSelectedSubzoneCoords([coords.lat, coords.lng]);
       setIsSosModalOpen(true);
       const addrText = await resolveReverseAddress(coords.lat, coords.lng);
@@ -2365,18 +2369,10 @@ export default function MapaPage() {
   const requestRealGpsLocation = useCallback(() => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       setGpsStatus('error');
-      setGpsErrorMsg('Este navegador no soporta geolocalización GPS.');
       return Promise.resolve(null);
     }
 
-    const isNonHttpsLan =
-      typeof window !== 'undefined' &&
-      !window.isSecureContext &&
-      window.location.hostname !== 'localhost' &&
-      window.location.hostname !== '127.0.0.1';
-
     setGpsStatus('locating');
-    setGpsErrorMsg('');
 
     const getPos = (options) =>
       new Promise((resolve, reject) => {
@@ -2399,28 +2395,14 @@ export default function MapaPage() {
         };
         setSosCoords(nextCoords);
         setGpsStatus('ready');
-        setGpsErrorMsg('');
         setSelectedSubzoneCoords([nextCoords.lat, nextCoords.lng]);
 
         const addrText = await resolveReverseAddress(nextCoords.lat, nextCoords.lng, 2000);
         if (addrText) setSosAddress(addrText);
         return { coords: nextCoords, address: addrText };
       })
-      .catch((err) => {
+      .catch(() => {
         setGpsStatus('error');
-        if (isNonHttpsLan) {
-          setGpsErrorMsg(
-            'El navegador del celular bloquea el GPS en IP local sin HTTPS. Probá en el link HTTPS de Vercel o marcá tu punto exacto en el mapa.'
-          );
-        } else if (err?.code === 1) {
-          setGpsErrorMsg(
-            'Permiso de ubicación denegado. Habilitá el GPS para el sitio o marcá tu punto en el mapa.'
-          );
-        } else {
-          setGpsErrorMsg(
-            'No se pudo obtener señal GPS en este momento. Reintentá o marcá tu punto en el mapa.'
-          );
-        }
         return null;
       });
   }, [resolveReverseAddress]);
@@ -2429,8 +2411,9 @@ export default function MapaPage() {
     if (!canUseCadeteTools) return;
     const savedWa = profile?.whatsapp || '';
     const hasSaved = hasRegisteredPhone(savedWa);
-    setSosPhone(hasSaved ? formatArPhone(savedWa) : '+54 9 388 ');
-    setIsEditingSosPhone(!hasSaved);
+    setSosPhone(hasSaved ? formatArPhone(savedWa) : '');
+    setSosCategory(null);
+    setSelectedSosOption(null);
     setSosNote('');
     setLastSentSos(null);
     setIsPickingSosOnMap(false);
@@ -2466,7 +2449,7 @@ export default function MapaPage() {
   };
 
   const handleEmitSos = async () => {
-    if (!canUseCadeteTools || !user) return;
+    if (!canUseCadeteTools || !user || !selectedSosOption) return;
     setSendingSos(true);
 
     // Si todavía no había terminado de capturar el GPS real, espera máx. 4s para no demorar la emergencia
@@ -2604,6 +2587,9 @@ export default function MapaPage() {
       window.dispatchEvent(new CustomEvent('comuna-sos-emitted', { detail: emittedSosPayload }));
 
       setLastSentSos(null);
+      setSosCategory(null);
+      setSelectedSosOption(null);
+      setSosNote('');
       setIsSosModalOpen(false);
       setActiveLayer('sos');
       setSelectedSubzoneCoords([finalLat, finalLng]);
@@ -4270,30 +4256,26 @@ export default function MapaPage() {
         );
       })()}
 
-      {/* MODAL 2: DESPLIEGUE CÓMODO DE EMERGENCIA SOS (Exclusivo Deliverys Nivel 2+) */}
+      {/* MODAL 2: DESPLIEGUE SECUENCIAL DE EMERGENCIA SOS (Exclusivo Deliverys Nivel 2+) */}
       {isSosModalOpen && canUseCadeteTools && (
         <div className="fixed inset-0 z-[110] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-surface-container-lowest w-full max-w-md max-h-[90vh] overflow-y-auto rounded-2xl p-space-md shadow-2xl space-y-3 border-2 border-error">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <div className="w-9 h-9 rounded-full bg-error text-on-error flex items-center justify-center">
+          <div className="bg-surface-container-lowest w-full max-w-md max-h-[90vh] overflow-y-auto rounded-[24px] p-5 shadow-2xl space-y-3 border-2 border-error">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-full bg-error text-on-error flex items-center justify-center shrink-0">
                   <span className="material-symbols-outlined text-xl animate-pulse">emergency</span>
                 </div>
-                <div>
-                  <h3 className="font-headline-md text-headline-md text-on-surface font-extrabold">
-                    Pedir Auxilio SOS
-                  </h3>
-                  <p className="font-body-sm text-body-sm text-secondary">
-                    Alerta a deliverys verificados en tiempo real
-                  </p>
-                </div>
+                <h3 className="font-headline-md text-headline-md text-on-surface font-extrabold">
+                  Pedir Auxilio SOS
+                </h3>
               </div>
               <button
                 type="button"
-                onClick={() => setIsSosModalOpen(false)}
-                className="w-8 h-8 rounded-full bg-surface-container flex items-center justify-center text-secondary"
+                onClick={closeSosModal}
+                aria-label="Cerrar SOS"
+                className="w-9 h-9 rounded-full bg-surface-container flex items-center justify-center text-secondary hover:bg-surface-container-high transition-colors shrink-0"
               >
-                <span className="material-symbols-outlined text-base">close</span>
+                <span className="material-symbols-outlined text-xl">close</span>
               </button>
             </div>
 
@@ -4324,7 +4306,7 @@ export default function MapaPage() {
 
                 <button
                   type="button"
-                  onClick={() => setIsSosModalOpen(false)}
+                  onClick={closeSosModal}
                   className="w-full h-11 rounded-full bg-surface-container text-on-surface font-label-md text-label-md font-bold"
                 >
                   Volver al Mapa
@@ -4332,36 +4314,85 @@ export default function MapaPage() {
               </div>
             ) : (
               <>
-                {/* Nivel 1: Urgencia Grave */}
-                <div className="space-y-1.5">
-                  <span className="font-label-sm text-[11px] uppercase text-error font-extrabold">
-                    🔴 Urgencia Grave / Seguridad
-                  </span>
-                  <div className="grid grid-cols-2 gap-2">
-                    {SOS_OPTIONS.filter((o) => o.urgency === 'grave').map((opt) => {
-                      const active = selectedSosOption.id === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => setSelectedSosOption(opt)}
-                          className={`p-2.5 rounded-xl flex items-center gap-2 text-left border transition-all ${active
-                              ? 'bg-error text-on-error border-error font-extrabold shadow-sm'
-                              : 'bg-error-container/35 text-on-surface border-error/25 font-bold'
-                            }`}
-                        >
-                          <span className="material-symbols-outlined text-lg">{opt.icon}</span>
-                          <span className="font-label-sm text-label-sm leading-tight">
-                            {opt.label}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
+                {/* Paso 1: Elegir categoría (sin preselección) */}
+                <div
+                  role="tablist"
+                  aria-label="Tipo de emergencia SOS"
+                  className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-surface-container"
+                >
+                  <button
+                    role="tab"
+                    type="button"
+                    aria-selected={sosCategory === 'grave'}
+                    onClick={() => {
+                      if (sosCategory !== 'grave') {
+                        setSosCategory('grave');
+                        setSelectedSosOption(null);
+                        setSosNote('');
+                      }
+                    }}
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 font-label-md text-label-md transition-colors ${
+                      sosCategory === 'grave'
+                        ? 'bg-error text-on-error shadow-sm'
+                        : 'bg-surface-container-lowest/70 text-secondary hover:text-on-surface'
+                    }`}
+                  >
+                    <span className="material-symbols-outlined text-base shrink-0" aria-hidden="true">
+                      personal_injury
+                    </span>
+                    <span>Urgencia Grave</span>
+                  </button>
+                  <button
+                    role="tab"
+                    type="button"
+                    aria-selected={sosCategory === 'mecanico'}
+                    onClick={() => {
+                      if (sosCategory !== 'mecanico') {
+                        setSosCategory('mecanico');
+                        setSelectedSosOption(null);
+                        setSosNote('');
+                      }
+                    }}
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 font-label-md text-label-md transition-colors ${
+                      sosCategory === 'mecanico'
+                        ? 'bg-[#1E293B] text-white shadow-sm'
+                        : 'bg-surface-container-lowest/70 text-secondary hover:text-on-surface'
+                    }`}
+                  >
+                    <span className="material-symbols-outlined text-base shrink-0" aria-hidden="true">
+                      build
+                    </span>
+                    <span>Auxilio Mecánico</span>
+                  </button>
+                </div>
 
-                  {/* Accesos rápidos a emergencias médicas/policía si eligió accidente o robo */}
-                  {selectedSosOption.urgency === 'grave' && (
-                    <div className="grid grid-cols-2 gap-2 pt-1">
+                {/* Paso 2: Opciones específicas según la categoría elegida */}
+                {sosCategory === 'grave' && (
+                  <div role="tabpanel" className="space-y-2">
+                    <div className="grid grid-cols-2 gap-2">
+                      {SOS_OPTIONS.filter((o) => o.urgency === 'grave').map((opt) => {
+                        const active = selectedSosOption?.id === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setSelectedSosOption(opt)}
+                            className={`p-3 rounded-xl flex items-center gap-2 text-left border transition-all ${
+                              active
+                                ? 'bg-error text-on-error border-error font-extrabold shadow-sm'
+                                : 'bg-error-container/35 text-on-surface border-error/25 font-bold hover:border-error'
+                            }`}
+                          >
+                            <span className="material-symbols-outlined text-lg shrink-0">{opt.icon}</span>
+                            <span className="font-label-sm text-label-sm leading-tight">
+                              {opt.label}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
                       <a
                         href="tel:107"
                         className="h-9 rounded-full bg-error text-on-error font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1"
@@ -4377,28 +4408,25 @@ export default function MapaPage() {
                         Llamar 911 Policía
                       </a>
                     </div>
-                  )}
-                </div>
+                  </div>
+                )}
 
-                {/* Nivel 2: Auxilio Mecánico Leve */}
-                <div className="space-y-1.5">
-                  <span className="font-label-sm text-[11px] uppercase text-amber-700 font-extrabold">
-                    🟡 Auxilio Mecánico en Ruta
-                  </span>
-                  <div className="grid grid-cols-2 gap-1.5">
+                {sosCategory === 'mecanico' && (
+                  <div role="tabpanel" className="grid grid-cols-2 gap-1.5">
                     {SOS_OPTIONS.filter((o) => o.urgency === 'mecanico').map((opt) => {
-                      const active = selectedSosOption.id === opt.id;
+                      const active = selectedSosOption?.id === opt.id;
                       return (
                         <button
                           key={opt.id}
                           type="button"
                           onClick={() => setSelectedSosOption(opt)}
-                          className={`p-2 rounded-xl flex items-center gap-1.5 text-left border transition-all ${active
+                          className={`p-2.5 rounded-xl flex items-center gap-1.5 text-left border transition-all ${
+                            active
                               ? 'bg-amber-500 text-white border-amber-600 font-extrabold shadow-sm'
-                              : 'bg-surface-container-low text-on-surface border-surface-container font-bold'
-                            }`}
+                              : 'bg-surface-container-low text-on-surface border-surface-container font-bold hover:border-amber-500'
+                          }`}
                         >
-                          <span className="material-symbols-outlined text-base">{opt.icon}</span>
+                          <span className="material-symbols-outlined text-base shrink-0">{opt.icon}</span>
                           <span className="font-label-sm text-label-sm leading-tight">
                             {opt.label}
                           </span>
@@ -4406,129 +4434,74 @@ export default function MapaPage() {
                       );
                     })}
                   </div>
-                </div>
+                )}
 
-                {/* Ubicación GPS Real, Dirección Detectada, Teléfono y Nota breve */}
-                <div className="space-y-2 pt-1">
-                  <div
-                    className={`p-3 rounded-xl border space-y-1.5 ${gpsStatus === 'ready' || gpsStatus === 'manual'
-                        ? 'bg-sky-50 border-sky-300'
-                        : gpsStatus === 'error'
-                          ? 'bg-amber-50 border-amber-300'
-                          : 'bg-surface-container-low border-surface-container'
-                      }`}
-                  >
-                    <div className="flex items-center justify-between gap-2 text-[11px]">
-                      <span className="font-extrabold text-on-surface">
-                        {gpsStatus === 'locating'
-                          ? '📡 Obteniendo ubicación GPS real...'
-                          : gpsStatus === 'ready' && sosCoords
-                            ? `🔵 GPS Real (±${sosCoords.accuracy || 15}m): ${sosCoords.lat}, ${sosCoords.lng}`
-                            : gpsStatus === 'manual' && sosCoords
-                              ? `📍 Punto fijado en mapa: ${sosCoords.lat}, ${sosCoords.lng}`
-                              : '⚠️ Sin señal GPS automática'}
+                {/* Paso 3: Confirmación mínima + envío (solo cuando ya eligió un motivo) */}
+                {selectedSosOption && (
+                  <div className="space-y-2.5 pt-1">
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/40 text-xs">
+                      <span className="font-bold text-on-surface truncate">
+                        {sosCoords
+                          ? `📍 ${sosAddress || 'Ubicación lista'}`
+                          : gpsStatus === 'locating'
+                            ? '📡 Buscando ubicación...'
+                            : '⚠️ Sin señal GPS'}
                       </span>
-                      <button
-                        type="button"
-                        onClick={requestRealGpsLocation}
-                        className="text-primary font-extrabold underline flex-shrink-0"
-                      >
-                        Actualizar GPS
-                      </button>
-                    </div>
-
-                    {sosAddress && (
-                      <p className="font-label-sm text-[11px] font-bold text-sky-900">
-                        📍 Calle detectada: {sosAddress}
-                      </p>
-                    )}
-
-                    {gpsErrorMsg && (
-                      <p className="font-body-sm text-[11px] text-amber-900 leading-snug">
-                        {gpsErrorMsg}
-                      </p>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={handleStartManualSosPin}
-                      className="w-full h-8 rounded-full bg-surface-container-lowest border border-surface-container text-on-surface font-label-sm text-[11px] font-bold flex items-center justify-center gap-1 active:scale-95"
-                    >
-                      <span className="material-symbols-outlined text-sm text-primary">
-                        pin_drop
-                      </span>
-                      {sosCoords
-                        ? 'Ajustar mi punto exacto en el mapa'
-                        : 'Marcar mi ubicación exacta en el mapa'}
-                    </button>
-                  </div>
-
-                  {hasRegisteredPhone(sosPhone) && !isEditingSosPhone ? (
-                    <div className="flex items-center justify-between px-3 py-2.5 rounded-xl bg-tertiary-container/15 border border-tertiary/30 text-[12px]">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="material-symbols-outlined text-base text-tertiary">
-                          verified
-                        </span>
-                        <span className="font-bold text-on-surface truncate">
-                          WhatsApp registrado: <strong className="text-tertiary">{sosPhone}</strong>
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setIsEditingSosPhone(true)}
-                        className="text-primary font-label-sm text-label-sm font-extrabold underline flex-shrink-0 ml-2"
-                      >
-                        Editar
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="space-y-1">
-                      <div className="flex items-center justify-between px-0.5">
-                        <label className="font-label-sm text-[10px] uppercase text-secondary font-bold">
-                          Tu WhatsApp (+54 9 prellenado • se guarda en tu perfil)
-                        </label>
-                        {!sosPhone.startsWith('+54 9') && (
+                      <div className="flex items-center gap-2 shrink-0">
+                        {!sosCoords && gpsStatus === 'error' && (
                           <button
                             type="button"
-                            onClick={() => setSosPhone(formatArPhone(sosPhone))}
-                            className="font-label-sm text-[10px] text-primary font-extrabold underline"
+                            onClick={requestRealGpsLocation}
+                            className="text-primary font-extrabold underline"
                           >
-                            Aplicar +54 9
+                            Reintentar
+                          </button>
+                        )}
+                        {(sosCoords || gpsStatus === 'error') && (
+                          <button
+                            type="button"
+                            onClick={handleStartManualSosPin}
+                            className="text-primary font-extrabold underline"
+                          >
+                            {sosCoords ? 'Cambiar' : 'Marcar en mapa'}
                           </button>
                         )}
                       </div>
+                    </div>
+
+                    {!hasRegisteredPhone(profile?.whatsapp) && (
                       <input
                         type="tel"
+                        inputMode="tel"
                         maxLength={28}
                         value={sosPhone}
                         onChange={(e) => setSosPhone(e.target.value)}
-                        onBlur={() => setSosPhone((prev) => formatArPhone(prev))}
-                        placeholder="+54 9 388 4123456"
-                        className="w-full h-10 px-3 rounded-xl bg-surface-container-low font-body-sm text-body-sm text-on-surface focus:outline-none border border-surface-container-high"
+                        onBlur={() => setSosPhone((prev) => (prev.trim() ? formatArPhone(prev) : ''))}
+                        placeholder="WhatsApp opcional (ej: 388 412-3456)"
+                        className="w-full h-10 px-3.5 rounded-xl bg-surface-container border border-outline-variant/60 font-body-sm text-body-sm text-on-surface placeholder:text-secondary/70 focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none"
                       />
-                    </div>
-                  )}
+                    )}
 
-                  <input
-                    type="text"
-                    maxLength={200}
-                    value={sosNote}
-                    onChange={(e) => setSosNote(e.target.value)}
-                    placeholder="Referencia rápida (Ej: Esquina YPF, estoy bien / necesito inflador)"
-                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low font-body-sm text-body-sm text-on-surface focus:outline-none"
-                  />
-                </div>
+                    <input
+                      type="text"
+                      maxLength={200}
+                      value={sosNote}
+                      onChange={(e) => setSosNote(e.target.value)}
+                      placeholder="Referencia opcional (ej: esquina YPF, necesito inflador)"
+                      className="w-full h-10 px-3.5 rounded-xl bg-surface-container border border-outline-variant/60 font-body-sm text-body-sm text-on-surface placeholder:text-secondary/70 focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none"
+                    />
 
-                <button
-                  type="button"
-                  disabled={sendingSos}
-                  onClick={handleEmitSos}
-                  className="w-full h-12 rounded-full bg-error text-on-error font-label-lg text-label-lg font-black shadow-lg active:scale-95 transition-transform flex items-center justify-center gap-2"
-
-                >
-                  <span className="material-symbols-outlined">emergency_share</span>
-                  {sendingSos ? 'Enviando SOS...' : 'ENVIAR ALERTA SOS AHORA'}
-                </button>
+                    <button
+                      type="button"
+                      disabled={sendingSos}
+                      onClick={handleEmitSos}
+                      className="w-full h-12 rounded-full bg-error text-on-error font-label-lg text-label-lg font-black shadow-lg active:scale-95 transition-transform flex items-center justify-center gap-2 disabled:opacity-60"
+                    >
+                      <span className="material-symbols-outlined">emergency_share</span>
+                      {sendingSos ? 'Enviando SOS...' : 'ENVIAR ALERTA SOS'}
+                    </button>
+                  </div>
+                )}
               </>
             )}
           </div>
