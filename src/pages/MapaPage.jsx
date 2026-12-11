@@ -26,7 +26,7 @@ const SHEET_COLLAPSED_PX = 128;
 const TTL_BY_SUBTYPE = {
   control: 2.5 * HOUR_MS, // 2h 30m
   lluvia: 5 * HOUR_MS,    // 5 horas
-  obra: 10 * DAY_MS,      // 10 días
+  obra: 30 * DAY_MS,      // 30 días
   sos: 1.5 * HOUR_MS,     // 90 minutos
 };
 
@@ -124,7 +124,7 @@ function getInitialSeeds() {
         subType: 'obra',
         type: 'weather',
         mapPinType: 'calles',
-        badge: '🚧 Calle Rota / Obra • Dura 10 días',
+        badge: '🚧 Calle Rota / Obra • Dura 30 días',
         time: 'Hace 2 días',
         title: 'Av. Almirante Brown altura 1100 (Media Calzada)',
         desc: 'Bache profundo y obra de agua potable señalizada con vallas. Precaución de noche.',
@@ -136,7 +136,7 @@ function getInitialSeeds() {
         zone: 'Centro y Barrios',
         lat: -24.196,
         lng: -65.2918,
-        expiresAt: t + 8 * DAY_MS,
+        expiresAt: t + 28 * DAY_MS,
       },
       {
         id: 'seed-calle-3',
@@ -155,7 +155,7 @@ function getInitialSeeds() {
         zone: 'Alto Comedero',
         lat: -24.2412,
         lng: -65.2578,
-        expiresAt: t + 9 * DAY_MS,
+        expiresAt: t + 29 * DAY_MS,
       },
     ],
     // Agenda Estable Permanente (No se borran con el tiempo; negocios de Jujuy en Google Maps)
@@ -679,9 +679,9 @@ export default function MapaPage() {
   }, []);
 
   // Formulario al soltar pin ("Agregar Alerta")
-  const [reportTab, setReportTab] = useState('ruta'); // 'ruta' | 'trabajo'
-  const [reportLayer, setReportLayer] = useState('controles');
-  const [reportSubType, setReportSubType] = useState('control'); // 'control' | 'lluvia' | 'obra' | 'gomeria_estable' | 'negocio_local' | 'cliente_historial'
+  const [reportTab, setReportTab] = useState(null); // null | 'ruta' | 'trabajo'
+  const [reportLayer, setReportLayer] = useState(null); // null | 'controles' | 'calles' | 'gomerias' | 'negocios' | 'clientes'
+  const [reportSubType, setReportSubType] = useState(null); // null | 'control' | 'lluvia' | 'obra' | 'gomeria_estable' | 'negocio_local' | 'cliente_historial'
   const [reportTitle, setReportTitle] = useState('');
   const [reportTag, setReportTag] = useState('');
   const [reportAddress, setReportAddress] = useState('');
@@ -755,14 +755,35 @@ export default function MapaPage() {
     }
   }, [isPickingSosOnMap, relocatingEditDraft]);
 
-  const closeReportModal = useCallback(() => {
-    if (savingAlert) return;
+  const clearReportFormFields = useCallback(() => {
     if (reportImage) {
       deletePlacePhotoByUrl(reportImage);
       setReportImage('');
     }
+    setReportTitle('');
+    setReportTag('');
+    setReportAddress('');
+    setReportHours('');
+    setReportDesc('');
+    setReportPhone('');
+    setMergeTargetItem(null);
+  }, [reportImage]);
+
+  const resetReportModalState = useCallback(
+    (nextTab = null) => {
+      clearReportFormFields();
+      setReportTab(nextTab);
+      setReportLayer(null);
+      setReportSubType(null);
+    },
+    [clearReportFormFields]
+  );
+
+  const closeReportModal = useCallback(() => {
+    if (savingAlert) return;
+    resetReportModalState(null);
     setIsReportModalOpen(false);
-  }, [savingAlert, reportImage]);
+  }, [savingAlert, resetReportModalState]);
 
   const closeEditModal = useCallback(() => {
     if (savingEditPlace) return;
@@ -1101,7 +1122,7 @@ export default function MapaPage() {
     };
 
     try {
-      const elevenDaysAgoIso = new Date(Date.now() - 11 * DAY_MS).toISOString();
+      const thirtyOneDaysAgoIso = new Date(Date.now() - 31 * DAY_MS).toISOString();
       const placesSelect = canUseCadeteTools
         ? '*, map_place_notes(id, user_id, author_name, note, created_at)'
         : '*';
@@ -1116,7 +1137,7 @@ export default function MapaPage() {
           .from('alerts')
           .select('*')
           .in('category', ['gruas', 'lluvia', 'sos'])
-          .gte('created_at', elevenDaysAgoIso)
+          .gte('created_at', thirtyOneDaysAgoIso)
           .order('created_at', { ascending: false })
           .limit(200),
       ]);
@@ -1367,53 +1388,41 @@ export default function MapaPage() {
   };
 
   const applyPresetByLayer = (layerChoice) => {
-    setReportPhone('');
-    setReportImage('');
-    setReportAddress('');
-    setReportHours('');
-    setMergeTargetItem(null);
     if (layerChoice === 'controles') {
+      if (reportLayer !== 'controles') clearReportFormFields();
       setReportTab('ruta');
       setReportLayer('controles');
       setReportSubType('control');
-      setReportTag('');
-      setReportTitle(`Control Vial / ${selectedSubzone}`);
-      setReportDesc('');
+    } else if (layerChoice === 'calles') {
+      if (reportLayer !== 'calles') clearReportFormFields();
+      setReportTab('ruta');
+      setReportLayer('calles');
+      setReportSubType(null);
     } else if (layerChoice === 'calles_lluvia') {
+      if (reportLayer !== 'calles') clearReportFormFields();
       setReportTab('ruta');
       setReportLayer('calles');
       setReportSubType('lluvia');
-      setReportTag('');
-      setReportTitle(`Badén / Anegamiento (${selectedSubzone})`);
-      setReportDesc('');
     } else if (layerChoice === 'calles_obra') {
+      if (reportLayer !== 'calles') clearReportFormFields();
       setReportTab('ruta');
       setReportLayer('calles');
       setReportSubType('obra');
-      setReportTag('');
-      setReportTitle(`Calle Cortada / ${selectedSubzone}`);
-      setReportDesc('');
     } else if (layerChoice === 'gomerias') {
+      if (reportLayer !== 'gomerias') clearReportFormFields();
       setReportTab('ruta');
       setReportLayer('gomerias');
       setReportSubType('gomeria_estable');
-      setReportTag('');
-      setReportTitle('');
-      setReportDesc('');
     } else if (layerChoice === 'negocios') {
+      if (reportLayer !== 'negocios') clearReportFormFields();
       setReportTab('trabajo');
       setReportLayer('negocios');
       setReportSubType('negocio_local');
-      setReportTag(BUSINESS_TAGS[0]);
-      setReportTitle('');
-      setReportDesc('');
     } else if (layerChoice === 'clientes') {
+      if (reportLayer !== 'clientes') clearReportFormFields();
       setReportTab('trabajo');
       setReportLayer('clientes');
       setReportSubType('cliente_historial');
-      setReportTag(CLIENT_TAGS[0]);
-      setReportTitle('');
-      setReportDesc('');
     }
   };
 
@@ -1472,11 +1481,7 @@ export default function MapaPage() {
     }
 
     setPickedCoords(coords);
-    if (activeLayer === 'calles') applyPresetByLayer('calles_obra');
-    else if (activeLayer === 'gomerias') applyPresetByLayer('gomerias');
-    else if (activeLayer === 'negocios' && canUseCadeteTools) applyPresetByLayer('negocios');
-    else if (activeLayer === 'clientes' && canUseCadeteTools) applyPresetByLayer('clientes');
-    else applyPresetByLayer('controles');
+    resetReportModalState(canUseCadeteTools ? null : 'ruta');
     setIsReportModalOpen(true);
   };
 
@@ -1651,6 +1656,9 @@ export default function MapaPage() {
       }
       setMergeTargetItem(null);
       setReportImage('');
+      setReportTab(null);
+      setReportLayer(null);
+      setReportSubType(null);
       setPickedCoords(null);
       setIsReportModalOpen(false);
       showToast('💬 Experiencia sumada al historial existente (sin duplicar).');
@@ -1665,6 +1673,13 @@ export default function MapaPage() {
   const handlePublishAlert = async () => {
     if (!canWriteMap || !user) {
       navigate('/perfil');
+      return;
+    }
+    if (
+      !reportLayer ||
+      (reportLayer === 'calles' && reportSubType !== 'obra' && reportSubType !== 'lluvia')
+    ) {
+      showToast('Elegí primero el tipo de punto que querés publicar.');
       return;
     }
     if (mergeTargetItem) {
@@ -1804,6 +1819,9 @@ export default function MapaPage() {
         setActiveLayer(reportLayer);
         setPickedCoords(null);
         setReportImage('');
+        setReportTab(null);
+        setReportLayer(null);
+        setReportSubType(null);
         setIsReportModalOpen(false);
         showToast('📍 Punto permanente publicado en el mapa.');
         return;
@@ -1819,7 +1837,7 @@ export default function MapaPage() {
         category = 'lluvia';
         type = 'weather';
         if (reportSubType === 'obra') {
-          badge = '🚧 Calle Rota / Obra • 10 días';
+          badge = '🚧 Calle Rota / Obra • 30 días';
           expiresAt = Date.now() + TTL_BY_SUBTYPE.obra;
           extraObj = { subType: 'obra', expiresAt, dismissVotes: 0 };
         } else {
@@ -1886,6 +1904,9 @@ export default function MapaPage() {
       setActiveLayer(reportLayer);
       setPickedCoords(null);
       setReportImage('');
+      setReportTab(null);
+      setReportLayer(null);
+      setReportSubType(null);
       setIsReportModalOpen(false);
       showToast('📍 Alerta publicada en el mapa.');
     } catch (err) {
@@ -2717,7 +2738,7 @@ export default function MapaPage() {
 
   const layerDescriptions = {
     controles: 'Controles móviles expiran solos a las 2h 30m (o con 2 votos "Ya se fue")',
-    calles: 'Badenes por lluvia duran 5h • Calles rotas/obras duran 10 días',
+    calles: 'Badenes por lluvia duran 5h • Calles rotas/obras duran 30 días',
     gomerias: 'Agenda estable de gomerías y talleres • Editable 15 min si no tiene notas',
     negocios: 'Locales y comercios registrados por deliverys: demoras, acceso y teléfono',
     clientes: 'Historial colaborativo de direcciones (sin teléfonos personales)',
@@ -3722,7 +3743,6 @@ export default function MapaPage() {
             active: reportLayer === 'controles',
             icon: 'shield',
             title: 'Control de Policía',
-            badge: '2h 30m',
             desc: 'Control vial, grúa o alcoholemia',
             onSelect: () => applyPresetByLayer('controles'),
           },
@@ -3731,16 +3751,14 @@ export default function MapaPage() {
             active: reportLayer === 'calles',
             icon: 'construction',
             title: 'Calle Rota o Evento',
-            badge: reportLayer === 'calles' && reportSubType === 'lluvia' ? '5h' : '10d',
             desc: 'Obra, bache, badén o desperfecto',
-            onSelect: () => applyPresetByLayer('calles_obra'),
+            onSelect: () => applyPresetByLayer('calles'),
           },
           {
             key: 'gomerias',
             active: reportLayer === 'gomerias',
             icon: 'tire_repair',
             title: 'Repuestera o Gomería',
-            badge: 'Fijo',
             desc: 'Repuestos de moto, gomería o taller',
             onSelect: () => applyPresetByLayer('gomerias'),
           },
@@ -3784,16 +3802,26 @@ export default function MapaPage() {
                     detail: 'Detalle opcional (ej: horario, arregla cámara, envíos...)',
                   }
                 : reportLayer === 'calles'
-                  ? {
-                      title: 'Calle Cortada / Desperfecto',
-                      detail: 'Detalle opcional (ej: bache profundo, obra, corte por evento...)',
-                    }
+                  ? reportSubType === 'lluvia'
+                    ? {
+                        title: `Badén / Anegamiento (${selectedSubzone})`,
+                        detail: 'Detalle opcional (ej: agua acumulada, barro, desvío sugerido...)',
+                      }
+                    : {
+                        title: `Calle Cortada / ${selectedSubzone}`,
+                        detail: 'Detalle opcional (ej: bache profundo, obra, corte por evento...)',
+                      }
                   : {
-                      title: 'Control Vial / Microcentro',
+                      title: `Control Vial / ${selectedSubzone}`,
                       detail: 'Detalle opcional (ej: grúa, alcoholemia, piden papeles...)',
                     };
 
-        const showTrabajoTab = canUseCadeteTools && reportTab === 'trabajo';
+        const showRutaPanel = canUseCadeteTools ? reportTab === 'ruta' : true;
+        const showTrabajoPanel = canUseCadeteTools && reportTab === 'trabajo';
+        const isFormReady = Boolean(
+          reportLayer &&
+            (reportLayer !== 'calles' || reportSubType === 'obra' || reportSubType === 'lluvia')
+        );
         const isPermanentReportLayer =
           reportLayer === 'gomerias' || reportLayer === 'negocios' || reportLayer === 'clientes';
         const isPlaceWithHistory = reportLayer === 'negocios' || reportLayer === 'clientes';
@@ -3853,26 +3881,6 @@ export default function MapaPage() {
                 </button>
               </header>
 
-              {/* Pin Location Pill */}
-              {pickedCoords && (
-                <div className="flex items-center justify-between gap-2 rounded-xl bg-surface-container-low border border-outline-variant/40 px-3 py-2">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span
-                      className="material-symbols-outlined text-primary text-base shrink-0"
-                      aria-hidden="true"
-                    >
-                      location_on
-                    </span>
-                    <span className="font-mono text-[11px] font-medium text-primary tabular-nums truncate">
-                      Pin: {pickedCoords.lat}, {pickedCoords.lng}
-                    </span>
-                  </div>
-                  <span className="font-label-sm text-[11px] font-semibold text-secondary shrink-0">
-                    {selectedZone}
-                  </span>
-                </div>
-              )}
-
               {/* Pestañas principales: En Ruta vs Trabajo Delivery */}
               <div className="flex flex-col gap-2.5">
                 {canUseCadeteTools && (
@@ -3884,17 +3892,14 @@ export default function MapaPage() {
                     <button
                       role="tab"
                       type="button"
-                      aria-selected={!showTrabajoTab}
+                      aria-selected={reportTab === 'ruta'}
                       onClick={() => {
-                        setReportTab('ruta');
-                        if (reportLayer === 'negocios' || reportLayer === 'clientes') {
-                          applyPresetByLayer('controles');
-                        }
+                        if (reportTab !== 'ruta') resetReportModalState('ruta');
                       }}
                       className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 font-label-md text-label-md transition-colors ${
-                        !showTrabajoTab
+                        reportTab === 'ruta'
                           ? 'bg-[#1E293B] text-white shadow-sm'
-                          : 'text-secondary hover:text-on-surface'
+                          : 'bg-surface-container-lowest/70 text-secondary hover:text-on-surface'
                       }`}
                     >
                       <span className="material-symbols-outlined text-base shrink-0" aria-hidden="true">
@@ -3905,17 +3910,14 @@ export default function MapaPage() {
                     <button
                       role="tab"
                       type="button"
-                      aria-selected={showTrabajoTab}
+                      aria-selected={reportTab === 'trabajo'}
                       onClick={() => {
-                        setReportTab('trabajo');
-                        if (reportLayer !== 'negocios' && reportLayer !== 'clientes') {
-                          applyPresetByLayer('negocios');
-                        }
+                        if (reportTab !== 'trabajo') resetReportModalState('trabajo');
                       }}
                       className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 font-label-md text-label-md transition-colors ${
-                        showTrabajoTab
+                        reportTab === 'trabajo'
                           ? 'bg-[#1E293B] text-white shadow-sm'
-                          : 'text-secondary hover:text-on-surface'
+                          : 'bg-surface-container-lowest/70 text-secondary hover:text-on-surface'
                       }`}
                     >
                       <span className="material-symbols-outlined text-base shrink-0" aria-hidden="true">
@@ -3927,7 +3929,7 @@ export default function MapaPage() {
                 )}
 
                 {/* Panel 1: En Ruta */}
-                {!showTrabajoTab && (
+                {showRutaPanel && (
                   <div role="tabpanel" className="flex flex-col gap-2">
                     {rutaOptions.map((opt) => (
                       <React.Fragment key={opt.key}>
@@ -3950,24 +3952,13 @@ export default function MapaPage() {
                             </span>
                           </span>
                           <div className="flex-1 min-w-0">
-                            <div className="flex items-center justify-between gap-2">
-                              <span
-                                className={`font-label-lg text-label-lg ${
-                                  opt.active ? 'text-white' : 'text-on-surface'
-                                }`}
-                              >
-                                {opt.title}
-                              </span>
-                              <span
-                                className={`font-label-sm text-[11px] font-semibold px-2 py-0.5 rounded-full shrink-0 tabular-nums ${
-                                  opt.active
-                                    ? 'bg-white/20 text-white'
-                                    : 'bg-surface-container text-secondary'
-                                }`}
-                              >
-                                {opt.badge}
-                              </span>
-                            </div>
+                            <span
+                              className={`font-label-lg text-label-lg block ${
+                                opt.active ? 'text-white' : 'text-on-surface'
+                              }`}
+                            >
+                              {opt.title}
+                            </span>
                             <p
                               className={`font-body-sm text-body-sm ${
                                 opt.active ? 'text-white/90' : 'text-secondary'
@@ -3989,7 +3980,7 @@ export default function MapaPage() {
                                   : 'bg-surface-container text-secondary hover:text-on-surface'
                               }`}
                             >
-                              Obra / Bache (10d)
+                              Obra / Bache
                             </button>
                             <button
                               type="button"
@@ -4000,7 +3991,7 @@ export default function MapaPage() {
                                   : 'bg-surface-container text-secondary hover:text-on-surface'
                               }`}
                             >
-                              Lluvia / Badén (5h)
+                              Lluvia / Badén
                             </button>
                           </div>
                         )}
@@ -4010,7 +4001,7 @@ export default function MapaPage() {
                 )}
 
                 {/* Panel 2: Trabajo Delivery */}
-                {showTrabajoTab && (
+                {showTrabajoPanel && (
                   <div role="tabpanel" className="flex flex-col gap-2">
                     {trabajoOptions.map((opt) => (
                       <button
@@ -4065,251 +4056,254 @@ export default function MapaPage() {
                 )}
               </div>
 
-              {/* Detector de duplicados y fusión en historial existente */}
-              {isPermanentReportLayer && mergeTargetItem && (
-                <div className="rounded-xl bg-[#E0F2FE] border border-[#005A7D]/30 p-3 flex flex-col gap-2">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <span className="font-label-sm text-[11px] font-extrabold text-[#00344B] uppercase block">
-                        Modo historial activado
-                      </span>
-                      <p className="font-body-sm text-body-sm text-[#00344B] font-semibold leading-snug">
-                        Sumando experiencia al historial de &quot;{mergeTargetItem.title}&quot; (sin
-                        crear duplicado)
+              {/* Detector de duplicados y fusión en historial existente + Formulario */}
+              {isFormReady && (
+                <>
+                  {isPermanentReportLayer && mergeTargetItem && (
+                    <div className="rounded-xl bg-[#E0F2FE] border border-[#005A7D]/30 p-3 flex flex-col gap-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="font-label-sm text-[11px] font-extrabold text-[#00344B] uppercase block">
+                            Modo historial activado
+                          </span>
+                          <p className="font-body-sm text-body-sm text-[#00344B] font-semibold leading-snug">
+                            Sumando experiencia al historial de &quot;{mergeTargetItem.title}&quot; (sin
+                            crear duplicado)
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex justify-end">
+                        <button
+                          type="button"
+                          onClick={() => setMergeTargetItem(null)}
+                          className="font-label-sm text-[11px] font-bold text-[#005A7D] underline"
+                        >
+                          Crear punto nuevo igual
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {isPermanentReportLayer && !mergeTargetItem && potentialDuplicates.length > 0 && (
+                    <div className="rounded-xl bg-amber-50 border border-amber-300/80 p-3 flex flex-col gap-2">
+                      <div className="font-label-sm text-[11px] font-extrabold text-amber-900">
+                        ⚠️ Ya existe un registro parecido cerca (evitá duplicar)
+                      </div>
+                      <div className="flex flex-col gap-1.5">
+                        {potentialDuplicates.map(({ item, distanceMeters, matchedBy }) => (
+                          <div
+                            key={item.id}
+                            className="rounded-lg bg-white/90 border border-amber-200 px-2.5 py-2 flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <p className="font-label-md text-[12px] font-extrabold text-on-surface truncate">
+                                {item.title}
+                              </p>
+                              <div className="flex items-center flex-wrap gap-1.5 text-[10px] font-bold text-amber-900/80">
+                                {distanceMeters !== null && <span>a {distanceMeters} m</span>}
+                                {matchedBy.includes('telefono') && <span>• mismo tel.</span>}
+                                <span>• {(item.comments || []).length} notas</span>
+                              </div>
+                            </div>
+                            {canUseCadeteTools && (
+                              <button
+                                type="button"
+                                disabled={savingAlert}
+                                onClick={() => {
+                                  if (reportDesc.trim().length > 0) {
+                                    mergeNoteIntoPlace(item);
+                                  } else {
+                                    setMergeTargetItem(item);
+                                    setTimeout(() => {
+                                      reportDetailInputRef.current?.focus();
+                                    }, 40);
+                                  }
+                                }}
+                                className="px-2.5 py-1.5 rounded-full bg-[#005A7D] text-white font-label-sm text-[11px] font-extrabold whitespace-nowrap active:scale-95 disabled:opacity-50"
+                              >
+                                {reportDesc.trim().length > 0 ? 'Sumar mi nota aquí' : 'Sumar nota aquí'}
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                      <p className="font-body-sm text-[11px] text-amber-900/80">
+                        Si es otro lugar distinto, podés seguir y publicar uno nuevo.
                       </p>
                     </div>
-                  </div>
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      onClick={() => setMergeTargetItem(null)}
-                      className="font-label-sm text-[11px] font-bold text-[#005A7D] underline"
-                    >
-                      Crear punto nuevo igual
-                    </button>
-                  </div>
-                </div>
-              )}
+                  )}
 
-              {isPermanentReportLayer && !mergeTargetItem && potentialDuplicates.length > 0 && (
-                <div className="rounded-xl bg-amber-50 border border-amber-300/80 p-3 flex flex-col gap-2">
-                  <div className="font-label-sm text-[11px] font-extrabold text-amber-900">
-                    ⚠️ Ya existe un registro parecido cerca (evitá duplicar)
-                  </div>
-                  <div className="flex flex-col gap-1.5">
-                    {potentialDuplicates.map(({ item, distanceMeters, matchedBy }) => (
-                      <div
-                        key={item.id}
-                        className="rounded-lg bg-white/90 border border-amber-200 px-2.5 py-2 flex items-center justify-between gap-2"
-                      >
-                        <div className="min-w-0 flex-1">
-                          <p className="font-label-md text-[12px] font-extrabold text-on-surface truncate">
-                            {item.title}
-                          </p>
-                          <div className="flex items-center flex-wrap gap-1.5 text-[10px] font-bold text-amber-900/80">
-                            {distanceMeters !== null && <span>a {distanceMeters} m</span>}
-                            {matchedBy.includes('telefono') && <span>• mismo tel.</span>}
-                            <span>• {(item.comments || []).length} notas</span>
-                          </div>
-                        </div>
-                        {canUseCadeteTools && (
-                          <button
-                            type="button"
-                            disabled={savingAlert}
-                            onClick={() => {
-                              if (reportDesc.trim().length > 0) {
-                                mergeNoteIntoPlace(item);
-                              } else {
-                                setMergeTargetItem(item);
-                                setTimeout(() => {
-                                  reportDetailInputRef.current?.focus();
-                                }, 40);
-                              }
-                            }}
-                            className="px-2.5 py-1.5 rounded-full bg-[#005A7D] text-white font-label-sm text-[11px] font-extrabold whitespace-nowrap active:scale-95 disabled:opacity-50"
-                          >
-                            {reportDesc.trim().length > 0 ? 'Sumar mi nota aquí' : 'Sumar nota aquí'}
-                          </button>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                  <p className="font-body-sm text-[11px] text-amber-900/80">
-                    Si es otro lugar distinto, podés seguir y publicar uno nuevo.
-                  </p>
-                </div>
-              )}
-
-              {/* Formulario */}
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (!savingAlert && !compressingReportImage) handlePublishAlert();
-                }}
-                className="flex flex-col gap-2.5"
-              >
-                {!mergeTargetItem && (
-                  <label className="flex flex-col gap-1">
-                    <span className="font-label-md text-label-md text-on-surface">
-                      {reportLayer === 'clientes'
-                        ? 'Dirección, esquina o referencia *'
-                        : 'Título o referencia *'}
-                    </span>
-                    <input
-                      id="point-title-input"
-                      type="text"
-                      maxLength={150}
-                      value={reportTitle}
-                      onChange={(e) => setReportTitle(e.target.value)}
-                      placeholder={fieldCopy.title}
-                      className="w-full rounded-xl bg-surface-container border border-outline-variant/60 px-3.5 py-2.5 font-body-md text-body-md text-on-surface placeholder:text-secondary/70 focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none"
-                    />
-                  </label>
-                )}
-
-                {!mergeTargetItem && (reportLayer === 'negocios' || reportLayer === 'clientes') && (
-                  <div className="flex flex-col gap-1">
-                    <span className="font-label-md text-label-md text-on-surface">
-                      {reportLayer === 'negocios' ? 'Rubro del local' : 'Motivo del historial'}
-                    </span>
-                    <div className="flex flex-wrap gap-1.5">
-                      {(reportLayer === 'negocios' ? BUSINESS_TAGS : CLIENT_TAGS).map((tagOpt) => {
-                        const selected = reportTag === tagOpt;
-                        return (
-                          <button
-                            key={tagOpt}
-                            type="button"
-                            onClick={() => setReportTag(tagOpt)}
-                            className={`px-2.5 py-1 rounded-full font-label-sm text-[11px] font-bold border transition-colors ${
-                              selected
-                                ? reportLayer === 'negocios'
-                                  ? 'bg-[#005A7D] text-white border-[#005A7D]'
-                                  : 'bg-indigo-600 text-white border-indigo-600'
-                                : 'bg-surface-container-low text-on-surface border-outline-variant/60'
-                            }`}
-                          >
-                            {tagOpt}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                {!mergeTargetItem && reportLayer === 'clientes' && (
-                  <div className="rounded-xl bg-indigo-50 border border-indigo-200 px-3 py-2 font-body-sm text-[11px] font-semibold text-indigo-900">
-                    🔒 Por privacidad, no publiques nombre completo ni teléfono personal; solo
-                    dirección/esquina y modalidad.
-                  </div>
-                )}
-
-                {!mergeTargetItem && (reportLayer === 'gomerias' || reportLayer === 'negocios') && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <label className="flex flex-col gap-1">
-                      <span className="font-label-md text-label-md text-on-surface">
-                        Dirección o esquina
-                      </span>
-                      <input
-                        type="text"
-                        maxLength={200}
-                        value={reportAddress}
-                        onChange={(e) => setReportAddress(e.target.value)}
-                        placeholder="Ej: Av. Brown 1420"
-                        className="w-full rounded-xl bg-surface-container border border-outline-variant/60 px-3 py-2 font-body-sm text-body-sm text-on-surface placeholder:text-secondary/70 focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1">
-                      <span className="font-label-md text-label-md text-on-surface">
-                        Horario de atención
-                      </span>
-                      <input
-                        type="text"
-                        maxLength={80}
-                        value={reportHours}
-                        onChange={(e) => setReportHours(e.target.value)}
-                        placeholder={
-                          reportLayer === 'gomerias'
-                            ? 'Ej: Lun-Sáb 9 a 21 / 24h'
-                            : 'Ej: 11 a 15 y 19 a 00'
-                        }
-                        className="w-full rounded-xl bg-surface-container border border-outline-variant/60 px-3 py-2 font-body-sm text-body-sm text-on-surface placeholder:text-secondary/70 focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none"
-                      />
-                    </label>
-                  </div>
-                )}
-
-                {showPhoneField && (
-                  <label className="flex flex-col gap-1">
-                    <span className="font-label-md text-label-md text-on-surface">
-                      Número de teléfono (opcional)
-                    </span>
-                    <div className="relative flex items-center">
-                      <span
-                        aria-hidden="true"
-                        className="absolute left-3 text-secondary flex items-center"
-                      >
-                        <span className="material-symbols-outlined text-lg">call</span>
-                      </span>
-                      <input
-                        id="point-phone-input"
-                        type="tel"
-                        inputMode="tel"
-                        maxLength={28}
-                        value={reportPhone}
-                        onChange={(e) => setReportPhone(e.target.value)}
-                        placeholder="Ej: 388 412-3456"
-                        className="w-full rounded-xl bg-surface-container border border-outline-variant/60 pl-9 pr-3.5 py-2.5 font-body-md text-body-md text-on-surface placeholder:text-secondary/70 focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none tabular-nums"
-                      />
-                    </div>
-                  </label>
-                )}
-
-                {showPhotoField && (
-                  <PlacePhotoPicker
-                    imageUrl={reportImage}
-                    compressing={compressingReportImage}
-                    onSelectFile={handleSelectReportImage}
-                    onClear={() => {
-                      if (reportImage) deletePlacePhotoByUrl(reportImage);
-                      setReportImage('');
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!savingAlert && !compressingReportImage) handlePublishAlert();
                     }}
-                  />
-                )}
+                    className="flex flex-col gap-2.5"
+                  >
+                    {!mergeTargetItem && (
+                      <label className="flex flex-col gap-1">
+                        <span className="font-label-md text-label-md text-on-surface">
+                          {reportLayer === 'clientes'
+                            ? 'Dirección, esquina o referencia *'
+                            : 'Título o referencia *'}
+                        </span>
+                        <input
+                          id="point-title-input"
+                          type="text"
+                          maxLength={150}
+                          value={reportTitle}
+                          onChange={(e) => setReportTitle(e.target.value)}
+                          placeholder={fieldCopy.title}
+                          className="w-full rounded-xl bg-surface-container border border-outline-variant/60 px-3.5 py-2.5 font-body-md text-body-md text-on-surface placeholder:text-secondary/70 focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none"
+                        />
+                      </label>
+                    )}
 
-                <label className="flex flex-col gap-1">
-                  <span className="font-label-md text-label-md text-on-surface">
-                    {mergeTargetItem ? 'Tu nota para el historial' : 'Detalle adicional'}
-                  </span>
-                  <textarea
-                    ref={reportDetailInputRef}
-                    id="point-detail-input"
-                    rows={2}
-                    maxLength={mergeTargetItem ? PLACE_NOTE_MAX_LENGTH : 1000}
-                    value={reportDesc}
-                    onChange={(e) => setReportDesc(e.target.value)}
-                    placeholder={fieldCopy.detail}
-                    className="w-full rounded-xl bg-surface-container border border-outline-variant/60 px-3.5 py-2.5 font-body-md text-body-md text-on-surface placeholder:text-secondary/70 focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none resize-none"
-                  />
-                </label>
+                    {!mergeTargetItem && (reportLayer === 'negocios' || reportLayer === 'clientes') && (
+                      <div className="flex flex-col gap-1">
+                        <span className="font-label-md text-label-md text-on-surface">
+                          {reportLayer === 'negocios' ? 'Rubro del local' : 'Motivo del historial'}
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {(reportLayer === 'negocios' ? BUSINESS_TAGS : CLIENT_TAGS).map((tagOpt) => {
+                            const selected = reportTag === tagOpt;
+                            return (
+                              <button
+                                key={tagOpt}
+                                type="button"
+                                onClick={() => setReportTag(tagOpt)}
+                                className={`px-2.5 py-1 rounded-full font-label-sm text-[11px] font-bold border transition-colors ${
+                                  selected
+                                    ? reportLayer === 'negocios'
+                                      ? 'bg-[#005A7D] text-white border-[#005A7D]'
+                                      : 'bg-indigo-600 text-white border-indigo-600'
+                                    : 'bg-surface-container-low text-on-surface border-outline-variant/60'
+                                }`}
+                              >
+                                {tagOpt}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
 
-                <button
-                  id="btn-confirm-report"
-                  disabled={savingAlert || compressingReportImage}
-                  type="submit"
-                  className="mt-1 w-full inline-flex items-center justify-center gap-2 rounded-full bg-[#AC001E] hover:bg-[#D90429] text-white px-6 py-3.5 font-label-lg text-label-lg shadow-md active:scale-[0.98] transition-all disabled:opacity-60"
-                >
-                  <span className="material-symbols-outlined text-xl" aria-hidden="true">
-                    {mergeTargetItem ? 'add_comment' : 'send'}
-                  </span>
-                  <span>
-                    {savingAlert
-                      ? 'Guardando en Supabase...'
-                      : mergeTargetItem
-                        ? 'Sumar al historial (sin duplicar)'
-                        : 'Publicar en esta Capa'}
-                  </span>
-                </button>
-              </form>
+                    {!mergeTargetItem && reportLayer === 'clientes' && (
+                      <div className="rounded-xl bg-indigo-50 border border-indigo-200 px-3 py-2 font-body-sm text-[11px] font-semibold text-indigo-900">
+                        🔒 Por privacidad, no publiques nombre completo ni teléfono personal; solo
+                        dirección/esquina y modalidad.
+                      </div>
+                    )}
+
+                    {!mergeTargetItem && (reportLayer === 'gomerias' || reportLayer === 'negocios') && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <label className="flex flex-col gap-1">
+                          <span className="font-label-md text-label-md text-on-surface">
+                            Dirección o esquina
+                          </span>
+                          <input
+                            type="text"
+                            maxLength={200}
+                            value={reportAddress}
+                            onChange={(e) => setReportAddress(e.target.value)}
+                            placeholder="Ej: Av. Brown 1420"
+                            className="w-full rounded-xl bg-surface-container border border-outline-variant/60 px-3 py-2 font-body-sm text-body-sm text-on-surface placeholder:text-secondary/70 focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none"
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1">
+                          <span className="font-label-md text-label-md text-on-surface">
+                            Horario de atención
+                          </span>
+                          <input
+                            type="text"
+                            maxLength={80}
+                            value={reportHours}
+                            onChange={(e) => setReportHours(e.target.value)}
+                            placeholder={
+                              reportLayer === 'gomerias'
+                                ? 'Ej: Lun-Sáb 9 a 21 / 24h'
+                                : 'Ej: 11 a 15 y 19 a 00'
+                            }
+                            className="w-full rounded-xl bg-surface-container border border-outline-variant/60 px-3 py-2 font-body-sm text-body-sm text-on-surface placeholder:text-secondary/70 focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none"
+                          />
+                        </label>
+                      </div>
+                    )}
+
+                    {showPhoneField && (
+                      <label className="flex flex-col gap-1">
+                        <span className="font-label-md text-label-md text-on-surface">
+                          Número de teléfono (opcional)
+                        </span>
+                        <div className="relative flex items-center">
+                          <span
+                            aria-hidden="true"
+                            className="absolute left-3 text-secondary flex items-center"
+                          >
+                            <span className="material-symbols-outlined text-lg">call</span>
+                          </span>
+                          <input
+                            id="point-phone-input"
+                            type="tel"
+                            inputMode="tel"
+                            maxLength={28}
+                            value={reportPhone}
+                            onChange={(e) => setReportPhone(e.target.value)}
+                            placeholder="Ej: 388 412-3456"
+                            className="w-full rounded-xl bg-surface-container border border-outline-variant/60 pl-9 pr-3.5 py-2.5 font-body-md text-body-md text-on-surface placeholder:text-secondary/70 focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none tabular-nums"
+                          />
+                        </div>
+                      </label>
+                    )}
+
+                    {showPhotoField && (
+                      <PlacePhotoPicker
+                        imageUrl={reportImage}
+                        compressing={compressingReportImage}
+                        onSelectFile={handleSelectReportImage}
+                        onClear={() => {
+                          if (reportImage) deletePlacePhotoByUrl(reportImage);
+                          setReportImage('');
+                        }}
+                      />
+                    )}
+
+                    <label className="flex flex-col gap-1">
+                      <span className="font-label-md text-label-md text-on-surface">
+                        {mergeTargetItem ? 'Tu nota para el historial' : 'Detalle adicional'}
+                      </span>
+                      <textarea
+                        ref={reportDetailInputRef}
+                        id="point-detail-input"
+                        rows={2}
+                        maxLength={mergeTargetItem ? PLACE_NOTE_MAX_LENGTH : 1000}
+                        value={reportDesc}
+                        onChange={(e) => setReportDesc(e.target.value)}
+                        placeholder={fieldCopy.detail}
+                        className="w-full rounded-xl bg-surface-container border border-outline-variant/60 px-3.5 py-2.5 font-body-md text-body-md text-on-surface placeholder:text-secondary/70 focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none resize-none"
+                      />
+                    </label>
+
+                    <button
+                      id="btn-confirm-report"
+                      disabled={savingAlert || compressingReportImage}
+                      type="submit"
+                      className="mt-1 w-full inline-flex items-center justify-center gap-2 rounded-full bg-[#AC001E] hover:bg-[#D90429] text-white px-6 py-3.5 font-label-lg text-label-lg shadow-md active:scale-[0.98] transition-all disabled:opacity-60"
+                    >
+                      <span className="material-symbols-outlined text-xl" aria-hidden="true">
+                        {mergeTargetItem ? 'add_comment' : 'send'}
+                      </span>
+                      <span>
+                        {savingAlert
+                          ? 'Guardando en Supabase...'
+                          : mergeTargetItem
+                            ? 'Sumar al historial (sin duplicar)'
+                            : 'Publicar en esta Capa'}
+                      </span>
+                    </button>
+                  </form>
+                </>
+              )}
             </section>
           </div>
         );

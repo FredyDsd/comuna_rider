@@ -793,7 +793,7 @@ begin
   delete from public.alerts
   where category in ('gruas', 'lluvia', 'sos')
     and coalesce(badge, '') not in ('🚩 Reporte Feria', '📢 Aviso Admin')
-    and created_at < now() - interval '12 days';
+    and created_at < now() - interval '32 days';
   get diagnostics del_alerts = row_count;
 
   delete from public.shifts
