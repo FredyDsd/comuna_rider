@@ -9,7 +9,9 @@ import {
   getSeenSosIds,
   markSosIdAsSeen,
   buildSosShareWhatsappUrl,
+  buildSosDirectWhatsappUrl,
 } from '../lib/sosUtils';
+import { notifyForAlertRow } from '../lib/browserNotifications';
 import { useModalBackHandler } from '../lib/useModalBackHandler';
 
 const SOS_STORAGE_KEY = 'comuna_rider_sos_pos_v1';
@@ -18,7 +20,7 @@ const SOS_BTN_SIZE = 56; // w-14 h-14
 export default function Layout() {
   const location = useLocation();
   const navigate = useNavigate();
-  const { canUseCadeteTools } = useAuth();
+  const { user, canUseCadeteTools } = useAuth();
 
   const shellRef = useRef(null);
   const [shellBounds, setShellBounds] = useState({ left: 0, width: 448 });
@@ -121,14 +123,14 @@ export default function Layout() {
   }, [canUseCadeteTools]);
 
   useEffect(() => {
-    if (!canUseCadeteTools) {
+    if (canUseCadeteTools) {
+      checkLatestUnseenSos();
+    } else {
       setActiveSosModal(null);
-      return;
     }
 
-    checkLatestUnseenSos();
-
     const handleLocalSosEmitted = (e) => {
+      if (!canUseCadeteTools) return;
       const parsed = parseSosAlertRow(e.detail);
       if (!parsed) return;
       const seenIds = getSeenSosIds();
@@ -151,11 +153,18 @@ export default function Layout() {
     let channel = null;
     if (isSupabaseConfigured) {
       channel = supabase
-        .channel('global:sos:popup')
+        .channel('global:alerts:notifications')
         .on(
           'postgres_changes',
           { event: 'INSERT', schema: 'public', table: 'alerts' },
           (payload) => {
+            notifyForAlertRow(payload.new, {
+              canUseCadeteTools,
+              currentUserId: user?.id,
+              onNavigate: (url) => navigate(url),
+            });
+
+            if (!canUseCadeteTools) return;
             const parsed = parseSosAlertRow(payload.new);
             if (!parsed) return;
             const seenIds = getSeenSosIds();
@@ -189,7 +198,7 @@ export default function Layout() {
         supabase.removeChannel(channel);
       }
     };
-  }, [canUseCadeteTools, checkLatestUnseenSos]);
+  }, [canUseCadeteTools, user?.id, checkLatestUnseenSos, navigate]);
 
   const handleCloseSosModal = useCallback(() => {
     if (activeSosModal?.id) {
@@ -400,10 +409,15 @@ export default function Layout() {
                   {activeSosModal.time}
                 </span>
                 {activeSosModal.phone && (
-                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-tertiary-container/15 text-tertiary font-bold">
-                    <span className="material-symbols-outlined text-sm">call</span>
-                    {activeSosModal.phone}
-                  </span>
+                  <a
+                    href={buildSosDirectWhatsappUrl(activeSosModal.phone, activeSosModal)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#25D366]/15 text-[#128C7E] font-bold hover:bg-[#25D366]/25 transition-colors"
+                  >
+                    <span className="material-symbols-outlined text-sm">chat</span>
+                    WhatsApp: {activeSosModal.phone}
+                  </a>
                 )}
               </div>
 

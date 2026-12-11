@@ -10,7 +10,13 @@ import {
   parseRssItems,
   isSafePublicHttpUrl,
 } from '../api/noticias.js';
-import { parseSosAlertRow, buildUpdatedSosExtra } from '../src/lib/sosUtils.js';
+import {
+  parseSosAlertRow,
+  buildUpdatedSosExtra,
+  extractPhoneFromSosRow,
+  buildSosDirectWhatsappUrl,
+} from '../src/lib/sosUtils.js';
+import { classifyNotifiableAlert } from '../src/lib/browserNotifications.js';
 import { toFriendlyErrorMessage, fetchWithTimeout } from '../src/lib/errorUtils.js';
 import {
   calculateDistanceMeters,
@@ -230,7 +236,7 @@ test('PWA, iOS, ErrorBoundary y code-splitting configurados correctamente', () =
   }
 
   const sw = readRepoFile('public/sw.js');
-  assert.match(sw, /comuna-rider-jujuy-v2/);
+  assert.match(sw, /comuna-rider-jujuy-v[23]/);
   assert.match(sw, /startsWith\('\/api\/'\)/);
   assert.match(sw, /response\.ok/);
 
@@ -511,5 +517,117 @@ test('api/verify-turnstile: valida token con Cloudflare, rechaza inválidos y fa
   assert.equal(rejectRes.status, 403);
   assert.deepEqual(rejectRes.codes, ['invalid-input-response']);
 });
+
+test('sosUtils y MapaPage: extrae WhatsApp de extra o descripción y arma wa.me directo', () => {
+  assert.equal(
+    extractPhoneFromSosRow(
+      { description: 'Pinché rueda • WhatsApp: +54 9 388123456' },
+      { phone: '+54 9 388 412-3456' }
+    ),
+    '+54 9 388 412-3456'
+  );
+  assert.equal(
+    extractPhoneFromSosRow({
+      description: 'Choqué / Caí de la moto. GPS real: -24.18651, -65.30912 • Hora: 03:56 p. m. hs • WhatsApp: +54 9 388123456',
+    }),
+    '+54 9 388123456'
+  );
+  assert.equal(extractPhoneFromSosRow({ description: 'Sin teléfono cargado' }), '');
+
+  const waUrl = buildSosDirectWhatsappUrl('+54 9 388 123-456');
+  assert.match(waUrl, /^https:\/\/wa\.me\/549388123456\?text=/);
+  assert.equal(buildSosDirectWhatsappUrl(''), '');
+
+  const mapaSrc = readRepoFile('src/pages/MapaPage.jsx');
+  assert.match(mapaSrc, /phone:\s*extractPhoneFromSosRow\(row,\s*parsed\)/);
+  assert.match(mapaSrc, /buildSosDirectWhatsappUrl\(item\.phone,\s*item\)/);
+});
+
+test('browserNotifications: clasifica controles (N1/N2+) y SOS (solo N2+) e ignora alertas propias u otras', () => {
+  const controlRow = {
+    id: 'ctrl-1',
+    user_id: 'user-other',
+    category: 'gruas',
+    title: 'Control Rotonda Chango Más',
+    zone: 'Centro y Barrios',
+    lat: -24.1985,
+    lng: -65.2912,
+  };
+  const controlN1 = classifyNotifiableAlert(controlRow, {
+    canUseCadeteTools: false,
+    currentUserId: 'user-me',
+  });
+  assert.equal(controlN1?.kind, 'controles');
+  assert.match(controlN1?.url || '', /\/\?layer=controles&lat=-24\.1985&lng=-65\.2912/);
+
+  const sosRow = {
+    id: 'sos-1',
+    user_id: 'user-other',
+    category: 'sos',
+    title: 'ACCIDENTE / CAÍDA EN RUTA',
+    zone: 'Centro',
+    lat: -24.18651,
+    lng: -65.30912,
+  };
+  assert.equal(
+    classifyNotifiableAlert(sosRow, { canUseCadeteTools: false, currentUserId: 'user-me' }),
+    null
+  );
+  const sosN2 = classifyNotifiableAlert(sosRow, {
+    canUseCadeteTools: true,
+    currentUserId: 'user-me',
+  });
+  assert.equal(sosN2?.kind, 'sos');
+  assert.equal(sosN2?.requireInteraction, true);
+  assert.match(sosN2?.url || '', /\/\?layer=sos&lat=-24\.18651&lng=-65\.30912/);
+
+  // Ignora alertas propias
+  assert.equal(
+    classifyNotifiableAlert(controlRow, { canUseCadeteTools: true, currentUserId: 'user-other' }),
+    null
+  );
+
+  // Ignora lluvia, feria_report y admin_announcement
+  assert.equal(
+    classifyNotifiableAlert(
+      { id: 'lluvia-1', user_id: 'u2', category: 'lluvia', title: 'Badén' },
+      { canUseCadeteTools: true, currentUserId: 'u1' }
+    ),
+    null
+  );
+  assert.equal(
+    classifyNotifiableAlert(
+      {
+        id: 'feria-1',
+        user_id: 'u2',
+        category: 'gruas',
+        badge: '🚩 Reporte Feria',
+        extra: '{"subType":"feria_report"}',
+      },
+      { canUseCadeteTools: true, currentUserId: 'u1' }
+    ),
+    null
+  );
+  assert.equal(
+    classifyNotifiableAlert(
+      {
+        id: 'adm-1',
+        user_id: 'u2',
+        category: 'gruas',
+        badge: '📢 Aviso Admin',
+        extra: '{"subType":"admin_announcement"}',
+      },
+      { canUseCadeteTools: true, currentUserId: 'u1' }
+    ),
+    null
+  );
+});
+
+test('public/sw.js: maneja notificationclick para abrir o enfocar la app', () => {
+  const swSrc = readRepoFile('public/sw.js');
+  assert.match(swSrc, /addEventListener\(\s*['"]notificationclick['"]/);
+  assert.match(swSrc, /clients\s*\.matchAll/);
+});
+
 
 

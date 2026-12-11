@@ -3,6 +3,36 @@ export const SEEN_SOS_STORAGE_KEY = 'comuna_rider_seen_sos_ids_v1';
 export const LAST_LOCAL_SOS_KEY = 'comuna_rider_last_local_sos_v1';
 
 /**
+ * Extrae el teléfono de una fila SOS desde `extra.phone`, `row.phone` o desde la descripción (`WhatsApp: ...`).
+ */
+export function extractPhoneFromSosRow(row, parsed = {}) {
+  if (typeof parsed?.phone === 'string' && parsed.phone.trim()) {
+    return parsed.phone.trim();
+  }
+  if (typeof row?.phone === 'string' && row.phone.trim()) {
+    return row.phone.trim();
+  }
+  const desc = row?.description || row?.desc || '';
+  if (typeof desc === 'string' && desc) {
+    const match = desc.match(/WhatsApp:\s*([+\d][\d\s()-]{6,})/i);
+    if (match?.[1]) {
+      return match[1].trim();
+    }
+  }
+  return '';
+}
+
+/**
+ * Construye el enlace directo de WhatsApp (`wa.me/<numero>`) para contactar al compañero del SOS.
+ */
+export function buildSosDirectWhatsappUrl(phone) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  const msg = 'Hola compañero, vi tu SOS en Comuna Rider Jujuy. ¿Qué necesitás?';
+  return `https://wa.me/${digits}?text=${encodeURIComponent(msg)}`;
+}
+
+/**
  * Parsea una fila SOS de `public.alerts` (o payload local) y devuelve null si ya expiró.
  */
 export function parseSosAlertRow(row) {
@@ -39,7 +69,7 @@ export function parseSosAlertRow(row) {
     description: row.description || row.desc || '',
     badge: row.badge || '🚨 AUXILIO SOS',
     urgency: parsed.urgency || row.urgency || 'mecanico',
-    phone: parsed.phone ?? row.phone ?? '',
+    phone: extractPhoneFromSosRow(row, parsed),
     time: parsed.eventTime || row.time || 'Reciente',
     zone: parsed.address || row.zone || 'Jujuy',
     isRealGps: Boolean(parsed.isRealGps ?? row.isRealGps),

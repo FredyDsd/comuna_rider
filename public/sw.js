@@ -1,4 +1,4 @@
-const CACHE_NAME = 'comuna-rider-jujuy-v2';
+const CACHE_NAME = 'comuna-rider-jujuy-v3';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -66,5 +66,37 @@ self.addEventListener('fetch', (event) => {
         return response;
       })
       .catch(() => caches.match(event.request))
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const rawUrl = event.notification.data?.url || '/';
+  const targetUrl = new URL(rawUrl, self.location.origin).href;
+
+  event.waitUntil(
+    self.clients
+      .matchAll({ type: 'window', includeUncontrolled: true })
+      .then(async (clientList) => {
+        for (const client of clientList) {
+          const clientOrigin = new URL(client.url).origin;
+          if (clientOrigin === self.location.origin) {
+            if (typeof client.navigate === 'function') {
+              try {
+                await client.navigate(targetUrl);
+              } catch {
+                // Ignora si no se puede navegar
+              }
+            }
+            if (typeof client.focus === 'function') {
+              return client.focus();
+            }
+          }
+        }
+        if (self.clients.openWindow) {
+          return self.clients.openWindow(targetUrl);
+        }
+        return undefined;
+      })
   );
 });

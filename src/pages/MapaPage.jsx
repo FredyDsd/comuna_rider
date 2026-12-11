@@ -3,7 +3,14 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import JujuyMap, { JUJUY_MACRO_ZONES, JUJUY_ZONES_COORDS } from '../components/JujuyMap';
-import { LAST_LOCAL_SOS_KEY, buildUpdatedSosExtra, parseSosAlertRow } from '../lib/sosUtils';
+import {
+  LAST_LOCAL_SOS_KEY,
+  buildUpdatedSosExtra,
+  parseSosAlertRow,
+  extractPhoneFromSosRow,
+  buildSosDirectWhatsappUrl,
+  buildSosShareWhatsappUrl,
+} from '../lib/sosUtils';
 import { fetchWithTimeout, toFriendlyErrorMessage, logClientError } from '../lib/errorUtils';
 import { useModalBackHandler } from '../lib/useModalBackHandler';
 import {
@@ -911,6 +918,36 @@ export default function MapaPage() {
     return Math.max(250, Math.round(h * 0.5));
   }, []);
 
+  // Deep-link desde notificaciones del navegador (?layer=...&lat=...&lng=...)
+  useEffect(() => {
+    if (!location.search) return;
+    const params = new URLSearchParams(location.search);
+    const layer = params.get('layer');
+    const latRaw = params.get('lat');
+    const lngRaw = params.get('lng');
+    const lat = latRaw !== null ? Number(latRaw) : NaN;
+    const lng = lngRaw !== null ? Number(lngRaw) : NaN;
+
+    let handled = false;
+    if (
+      layer === 'controles' ||
+      layer === 'calles' ||
+      layer === 'gomerias' ||
+      (layer === 'sos' && canUseCadeteTools)
+    ) {
+      setActiveLayer(layer);
+      handled = true;
+    }
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+      setSelectedSubzoneCoords([lat, lng]);
+      setSheetHeightPx(getHalfSheetHeight());
+      handled = true;
+    }
+    if (handled) {
+      navigate(location.pathname, { replace: true });
+    }
+  }, [location.search, location.pathname, navigate, canUseCadeteTools, getHalfSheetHeight]);
+
   // Gestos del Bottom Sheet
   const handleSheetPointerStart = (clientY) => {
     sheetDragRef.current = {
@@ -1038,6 +1075,9 @@ export default function MapaPage() {
         expiresAt: parsed.expiresAt !== undefined ? parsed.expiresAt : defaultExpires,
         isPermanent: false,
         urgency: parsed.urgency || 'mecanico',
+        phone: extractPhoneFromSosRow(row, parsed),
+        isRealGps: Boolean(parsed.isRealGps),
+        accuracy: typeof parsed.accuracy === 'number' ? parsed.accuracy : null,
         helpers: Array.isArray(parsed.helpers) ? parsed.helpers : [],
         extraText: parsed.extraText,
         createdAtMs: createdMs,
@@ -3600,25 +3640,39 @@ export default function MapaPage() {
                       </a>
                     </div>
 
-                    <div className="flex items-center justify-between gap-2">
-                      {item.phone && (
-                        <a
-                          href={`https://wa.me/${item.phone.replace(/\D/g, '')}?text=${encodeURIComponent(
-                            `Hola compañero, vi tu SOS en Comuna Rider Jujuy. ¿Qué necesitás?`
-                          )}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="flex-1 h-8 rounded-full bg-tertiary text-on-tertiary font-label-sm text-label-sm font-bold flex items-center justify-center gap-1"
-                        >
-                          <span className="material-symbols-outlined text-sm">chat</span>
-                          WhatsApp ({item.phone})
-                        </a>
-                      )}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      {(() => {
+                        const directWaUrl = item.phone ? buildSosDirectWhatsappUrl(item.phone, item) : '';
+                        if (directWaUrl) {
+                          return (
+                            <a
+                              href={directWaUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="min-w-[140px] flex-1 h-9 rounded-full px-3 bg-[#25D366] hover:bg-[#1ebe5d] text-white font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1.5 shadow-sm active:scale-95"
+                            >
+                              <span className="material-symbols-outlined text-sm">chat</span>
+                              <span>WhatsApp ({item.phone})</span>
+                            </a>
+                          );
+                        }
+                        return (
+                          <a
+                            href={buildSosShareWhatsappUrl(item)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="min-w-[140px] flex-1 h-9 rounded-full px-3 bg-[#25D366] hover:bg-[#1ebe5d] text-white font-label-sm text-label-sm font-extrabold flex items-center justify-center gap-1.5 shadow-sm active:scale-95"
+                          >
+                            <span className="material-symbols-outlined text-sm">chat</span>
+                            <span>Pasar por WhatsApp</span>
+                          </a>
+                        );
+                      })()}
                       {isOwnerOrAdmin && (
                         <button
                           type="button"
                           onClick={() => handleCloseSosResolved(item)}
-                          className="px-3 h-8 rounded-full bg-surface-container-highest text-on-surface font-label-sm text-label-sm font-bold flex items-center gap-1"
+                          className="px-3 h-9 rounded-full bg-surface-container-highest text-on-surface font-label-sm text-label-sm font-bold flex items-center gap-1"
                         >
                           <span className="material-symbols-outlined text-sm text-tertiary">
                             check_circle
