@@ -144,6 +144,7 @@ function createPinIcon(type = 'critical', isTemp = false, imageUrl = '') {
     : '🛡️';
 
   const isSos = !isTemp && type === 'sos';
+  const isPolice = !isTemp && (type === 'critical' || type === 'controles');
 
   return L.divIcon({
     className: 'custom-jujuy-pin',
@@ -155,22 +156,26 @@ function createPinIcon(type = 'critical', isTemp = false, imageUrl = '') {
           <div style="width:2.5px;height:10px;background:#ef4444;border-radius:0 0 2px 2px;margin-top:-1px;"></div>
           <div style="width:6px;height:6px;border-radius:9999px;background:rgba(15,23,42,0.35);margin-top:-2px;"></div>
         </div>`
-      : `<div style="
+      : `<div${isPolice ? ' class="police-pin-flash"' : ''} style="
           width: ${isSos ? '40px' : '36px'};
           height: ${isSos ? '40px' : '36px'};
           border-radius: 9999px;
-          background: ${bg};
+          ${isPolice ? '' : `background: ${bg};`}
           color: #fff;
           display: flex;
           align-items: center;
           justify-content: center;
           font-size: ${isSos ? '18px' : '16px'};
           border: 2.5px solid #ffffff;
-          box-shadow: ${
-            isSos
-              ? '0 0 0 6px rgba(220,38,38,0.32), 0 4px 12px rgba(220,38,38,0.55)'
-              : '0 4px 10px rgba(0,0,0,0.32)'
-          };
+          ${
+            isPolice
+              ? ''
+              : `box-shadow: ${
+                  isSos
+                    ? '0 0 0 6px rgba(220,38,38,0.32), 0 4px 12px rgba(220,38,38,0.55)'
+                    : '0 4px 10px rgba(0,0,0,0.32)'
+                };`
+          }
         ">${emoji}</div>`,
     iconSize: isTemp ? [36, 42] : isSos ? [40, 40] : [36, 36],
     iconAnchor: isTemp ? [18, 40] : isSos ? [20, 40] : [18, 36],

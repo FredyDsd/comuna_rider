@@ -629,7 +629,6 @@ export default function MapaPage() {
   const [selectedZone, setSelectedZone] = useState('Centro y Barrios');
   const [selectedSubzone, setSelectedSubzone] = useState('Microcentro');
   const [selectedSubzoneCoords, setSelectedSubzoneCoords] = useState(null);
-  const [isShowingSubzones, setIsShowingSubzones] = useState(false);
 
   // Capas separadas (NUNCA mezcladas): 'controles' | 'calles' | 'gomerias' | 'negocios' | 'clientes' | 'sos'
   const [activeLayer, setActiveLayer] = useState('controles');
@@ -984,12 +983,6 @@ export default function MapaPage() {
       setSelectedSubzone(nextMacro.subzones[0].name);
     }
     setSelectedSubzoneCoords(null);
-    setIsShowingSubzones(true);
-  };
-
-  const handleSelectSubzone = (sub) => {
-    setSelectedSubzone(sub.name);
-    setSelectedSubzoneCoords(sub.coords);
   };
 
   // Cargar alertas vigentes desde Supabase (map_places + alerts temporales en paralelo)
@@ -2812,14 +2805,14 @@ export default function MapaPage() {
 
         {!isPlacingPin && (
           <>
-            {/* Selector Compacto de 3 Zonas / Sub-barrios */}
+            {/* Selector Compacto de 3 Zonas */}
             <div className="pointer-events-auto relative overflow-hidden rounded-2xl bg-primary-container/95 backdrop-blur-md text-on-primary-container p-2.5 shadow-lg border border-white/15">
           <div className="relative z-10 flex flex-col space-y-1.5">
             <div className="flex items-center justify-between px-0.5">
               <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-white/20">
                 <span className="w-1.5 h-1.5 rounded-full bg-tertiary-fixed animate-ping"></span>
                 <span className="font-label-sm text-[10px] text-on-primary-container tracking-wider uppercase font-extrabold">
-                  {isShowingSubzones ? `Zona: ${selectedZone}` : 'Radar Jujuy • 3 Zonas'}
+                  Radar Jujuy • 3 Zonas
                 </span>
               </div>
               <div className="flex items-center gap-1 text-on-primary-container/90">
@@ -2831,64 +2824,32 @@ export default function MapaPage() {
             </div>
 
             <div className="h-8 flex items-center">
-              {!isShowingSubzones ? (
-                <div className="grid grid-cols-3 gap-1.5 w-full">
-                  {macroZonesList.map((zone) => {
-                    const isSelected = selectedZone === zone.id;
-                    return (
-                      <button
-                        key={zone.id}
-                        type="button"
-                        onClick={() => handleSelectMacroZone(zone.id)}
-                        className={`h-8 px-2 rounded-xl font-label-sm text-label-sm transition-all flex items-center justify-center gap-1 text-center active:scale-95 ${isSelected
-                            ? 'bg-surface-container-lowest text-primary shadow-sm font-extrabold'
-                            : 'bg-white/15 text-on-primary-container hover:bg-white/25 font-bold'
-                          }`}
-                      >
-                        {isSelected && (
-                          <span
-                            className="material-symbols-outlined text-xs"
-                            style={{ fontVariationSettings: "'FILL' 1" }}
-                          >
-                            my_location
-                          </span>
-                        )}
-                        <span className="truncate">{zone.shortLabel}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div className="flex items-center gap-1.5 w-full overflow-x-auto no-scrollbar">
-                  <button
-                    type="button"
-                    onClick={() => setIsShowingSubzones(false)}
-                    className="flex-shrink-0 h-7 px-2.5 rounded-full bg-surface-container-lowest text-primary font-label-sm text-label-sm font-extrabold flex items-center gap-1 shadow-xs active:scale-95"
-                  >
-                    <span className="material-symbols-outlined text-xs">arrow_back</span>
-                    <span>Zonas</span>
-                  </button>
-
-                  {currentMacroZone.subzones.map((sub) => {
-                    const isSubActive =
-                      selectedSubzone === sub.name && selectedSubzoneCoords !== null;
-                    return (
-                      <button
-                        key={sub.name}
-                        type="button"
-                        onClick={() => handleSelectSubzone(sub)}
-                        className={`flex-shrink-0 h-7 px-2.5 rounded-full font-label-sm text-label-sm transition-colors flex items-center gap-1 active:scale-95 ${isSubActive
-                            ? 'bg-tertiary-fixed text-on-tertiary-fixed font-extrabold shadow-xs'
-                            : 'bg-black/25 text-on-primary-container hover:bg-black/35 font-bold'
-                          }`}
-                      >
-                        <span className="material-symbols-outlined text-xs">pin_drop</span>
-                        {sub.name}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+              <div className="grid grid-cols-3 gap-1.5 w-full">
+                {macroZonesList.map((zone) => {
+                  const isSelected = selectedZone === zone.id;
+                  return (
+                    <button
+                      key={zone.id}
+                      type="button"
+                      onClick={() => handleSelectMacroZone(zone.id)}
+                      className={`h-8 px-2 rounded-xl font-label-sm text-label-sm transition-all flex items-center justify-center gap-1 text-center active:scale-95 ${isSelected
+                          ? 'bg-surface-container-lowest text-primary shadow-sm font-extrabold'
+                          : 'bg-white/15 text-on-primary-container hover:bg-white/25 font-bold'
+                        }`}
+                    >
+                      {isSelected && (
+                        <span
+                          className="material-symbols-outlined text-xs"
+                          style={{ fontVariationSettings: "'FILL' 1" }}
+                        >
+                          my_location
+                        </span>
+                      )}
+                      <span className="truncate">{zone.shortLabel}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
         </div>

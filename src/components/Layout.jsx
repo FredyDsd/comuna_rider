@@ -13,7 +13,7 @@ import {
 import { useModalBackHandler } from '../lib/useModalBackHandler';
 
 const SOS_STORAGE_KEY = 'comuna_rider_sos_pos_v1';
-const SOS_BTN_SIZE = 48; // w-12 h-12
+const SOS_BTN_SIZE = 56; // w-14 h-14
 
 export default function Layout() {
   const location = useLocation();
@@ -29,7 +29,7 @@ export default function Layout() {
     const safeH = typeof window !== 'undefined' ? window.innerHeight : 760;
     return {
       relX: Math.max(10, safeWidth - SOS_BTN_SIZE - 14),
-      y: Math.max(72, safeH - 148),
+      y: Math.max(72, safeH - 156),
     };
   }, []);
 
@@ -40,7 +40,7 @@ export default function Layout() {
       const minRelX = 10;
       const maxRelX = Math.max(minRelX, w - SOS_BTN_SIZE - 10);
       const minY = 72; // Debajo del Header fijo (64px + margen)
-      const maxY = Math.max(minY, h - 144); // Siempre arriba del BottomNav + safe-area inferior
+      const maxY = Math.max(minY, h - 152); // Siempre arriba del BottomNav + safe-area inferior
 
       return {
         relX: Math.min(maxRelX, Math.max(minRelX, rawPos.relX)),
@@ -329,14 +329,22 @@ export default function Layout() {
               left: `${shellBounds.left + renderedPos.relX}px`,
               top: `${renderedPos.y}px`,
             }}
-            className={`fixed z-[60] w-12 h-12 rounded-full bg-error text-on-error flex items-center justify-center shadow-[0_6px_18px_rgba(220,38,38,0.5)] border-2 border-white touch-none select-none ${
+            className={`fixed z-[60] w-14 h-14 rounded-full flex items-center justify-center touch-none select-none ${
               isDraggingSos
-                ? 'scale-110 cursor-grabbing ring-4 ring-error/30'
-                : 'cursor-grab active:scale-95 transition-transform'
+                ? 'scale-110 cursor-grabbing ring-4 ring-error/30 shadow-[0_6px_18px_rgba(220,38,38,0.5)]'
+                : 'cursor-grab active:scale-95 transition-transform sos-beacon-btn'
             }`}
           >
-            <span className="font-label-md text-xs font-black tracking-wider leading-none pointer-events-none">
-              SOS
+            {!isDraggingSos && (
+              <span
+                aria-hidden="true"
+                className="sos-beacon-ring pointer-events-none absolute inset-0 rounded-full bg-error/60"
+              />
+            )}
+            <span className="relative z-10 w-full h-full rounded-full bg-error text-on-error border-2 border-white flex items-center justify-center pointer-events-none">
+              <span className="font-label-md text-sm font-black tracking-wider leading-none">
+                SOS
+              </span>
             </span>
           </button>
         )}
