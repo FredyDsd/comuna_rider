@@ -176,17 +176,34 @@ Para mantener 100% coherencia con `src/pages/MapaPage.jsx:1206-1209, 1282-1291, 
 
 ---
 
-## 4. Integración en Frontend (`/moderador`)
+## 4. Integración en Frontend: Refactor Pro de `/moderador` (`ModeradorPage.jsx`)
+
+En lugar de seguir cargando `src/pages/PerfilPage.jsx` (1.955 líneas) con una 5.ª pestaña apretada, se extrae el panel de moderación a su propia página lazy-loaded (`src/pages/ModeradorPage.jsx`), aliviando además el bundle de los cadetes comunes en `/perfil`.
+
+### 4.1 Estructura del nuevo Panel de Control (`/moderador`)
+1. **Semáforo superior (4 tarjetas compactas):**
+   - `⏳ Solicitudes` *(altas/fotos pendientes reales, corrigiendo el bug actual donde aprobar N2 con foto propia no quitaba al usuario de la lista por no validar `verification_status !== 'approved'`)*
+   - `🚩 Reportes` *(unifica **Reportes de Feria** + **Reportes de Lugares** en una sola bandeja)*
+   - `🚓 En vivo` *(solo alertas **activas ahora mismo** según regla 2.2, sin alertas expiradas)*
+   - `⚠️ Salud` *(errores recientes de `client_error_logs` en las últimas 24 h + botón Super Admin para ejecutar `cleanup_expired_records()`)*
+2. **4 pestañas orientadas a tareas (tira horizontal limpia en móvil):**
+   - **`Pendientes`** *(default)*: Solicitudes de Cadete/Foto + Reportes de Feria (`🚩 Reporte Feria`) + Reportes de Lugares en un solo lugar.
+   - **`Controles`**: Arriba **`QuickControlLoader.jsx`** (Pegar WhatsApp con IA + Puntos Frecuentes en 1 toque); abajo **solo alertas activas en vivo** con filtros (`SOS`, `Controles`, `Calles`), botón `Ver en mapa` y borrado con confirmación.
+   - **`Comunidad`**: Buscador real en Supabase (`ilike` sin el tope de 150 perfiles), filtros rápidos (`Todos`, `Admins`, `Baneados`, `Sin foto`), confirmación obligatoria antes de **Banear** o **Cambiar rol**, y acceso rápido para **Publicar/Borrar Avisos Oficiales**.
+   - **`Lugares`**: Catálogo completo de Gomerías, Negocios y Clientes (`Sin verificar`, zoom de foto, verificar/borrar).
+
+### 4.2 Archivos nuevos y modificados
 
 | Archivo | Cambio concreto |
 | :--- | :--- |
+| `src/pages/ModeradorPage.jsx` *(nuevo)* | Nueva página exclusiva de `/moderador` (lazy-loaded en `src/App.jsx`) con Semáforo superior, las 4 pestañas (`Pendientes`, `Controles`, `Comunidad`, `Lugares`), confirmaciones en acciones destructivas, búsqueda server-side de usuarios, vista rápida de `client_error_logs` y botón Super Admin de `cleanup_expired_records()`. |
+| `src/pages/PerfilPage.jsx` + `src/App.jsx` | Retirar la vista de moderación de `PerfilPage.jsx` (queda 100% dedicada a Login/Registro/Mi Perfil) y apuntar `/moderador` en `App.jsx` a `<ModeradorPage />` dentro de `<AdminOnlyRoute>`. |
 | `src/lib/placeMatchUtils.js` | Reutilizar sin duplicar `calculateDistanceMeters` y `normalizePlaceText`. |
 | `src/lib/controlQuickLoaderUtils.js` *(nuevo)* | `redactWhatsAppPii`, normalización/hash de texto, validación de bounding box Jujuy, matcher determinista de `control_presets` (fallback sin IA) y sanitización/whitelist de respuestas de la IA. |
-| `src/components/QuickControlLoader.jsx` *(nuevo)* | Interfaz móvil con 2 sub-modos: **Pegar WhatsApp (IA)** (textarea máx. 2000 chars + aviso *"Evitá pegar teléfonos, patentes o datos personales"*, banner de mensaje ya procesado, tarjetas editables `🟢 Nuevo`, `🟡 Ya activo`, `🔴 Levantado`, `🟠 Ubicar en mapa`, mini-mapa Leaflet con **toque para ubicar/mover pin** —y botón de mapa ampliado para evitar conflictos con scroll táctil—, tilde *"Guardar como Punto Frecuente"*) y **Puntos Frecuentes (1 toque)** (checkboxes rápidos + CRUD de presets y apodos). Botón único `"Aplicar cambios"` con bloqueo anti-doble-clic invocando `publish_control_batch`. |
-| `src/pages/PerfilPage.jsx` | Cambiar la barra de pestañas de `/moderador` (`PerfilPage.jsx:687`) de `grid-cols-4` a **tira horizontal desplazable** (`flex overflow-x-auto gap-1.5` con `whitespace-nowrap shrink-0`) para sumar la pestaña `⚡ Rápida` sin romper legibilidad en pantallas de 360px. Recargar alertas activas tras confirmar. |
+| `src/components/QuickControlLoader.jsx` *(nuevo)* | Montado en la pestaña **`Controles`** de `ModeradorPage.jsx`. Interfaz móvil con 2 sub-modos: **Pegar WhatsApp (IA)** (textarea máx. 2000 chars + aviso *"Evitá pegar teléfonos, patentes o datos personales"*, banner de mensaje ya procesado, tarjetas editables `🟢 Nuevo`, `🟡 Ya activo`, `🔴 Levantado`, `🟠 Ubicar en mapa`, mini-mapa Leaflet con **toque para ubicar/mover pin** —y botón de mapa ampliado—, tilde *"Guardar como Punto Frecuente"*) y **Puntos Frecuentes (1 toque)** (checkboxes rápidos + CRUD de presets y apodos). Botón único `"Aplicar cambios"` con bloqueo anti-doble-clic invocando `publish_control_batch`. |
 | `api/interpretar-controles.js` *(nuevo)* + `vite.config.js` | Endpoint Serverless en Vercel + middleware dev local equivalente para `npm run dev`. |
 | `vercel.json` | Agregar `"functions": { "api/interpretar-controles.js": { "maxDuration": 25 } }`. |
-| `supabase/migration_control_presets.sql` *(nuevo)* + `supabase/schema.sql` | `try_parse_jsonb`, `control_presets`, `control_import_logs`, RLS, `publish_control_batch` (`SECURITY DEFINER` + advisory lock + `GRANT EXECUTE`) y purga en `cleanup_expired_records()`. |
+| `supabase/migration_control_presets.sql` *(nuevo)* + `supabase/schema.sql` | `try_parse_jsonb`, `control_presets`, `control_import_logs`, RLS, `publish_control_batch` (`SECURITY DEFINER` + advisory lock + `GRANT EXECUTE` + `left(..., 1200)` en `description`) y purga en `cleanup_expired_records()`. |
 | `.env.example` + `package.json` | Documentar `GEMINI_API_KEY`, `GEMINI_MODEL` y variables Supabase server; actualizar `"test"` a `"node --test tests"` (portable en Linux/Windows). |
 
 ---
@@ -200,10 +217,11 @@ Para mantener 100% coherencia con `src/pages/MapaPage.jsx:1206-1209, 1282-1291, 
 4. **Resiliencia y seguridad:** rechaza coordenadas fuera de Jujuy (`needs_pin`), descarta `presetId`/`matchedAlertId` inventados por la IA y soporta JSON malformado o intentos de prompt-injection con etiquetas cerradas.
 
 ### 5.2 Pruebas E2E manuales (pre-producción)
-1. **Lote mixto desde WhatsApp:** Pegar mensaje real con 2 puntos frecuentes + 1 calle nueva → verificar vista previa en mini-mapa → tocar mapa para ajustar pin → marcar *"Guardar como Punto Frecuente"* → confirmar → ver los 3 controles en `/` con `🚓 Control Policial • 2h 30m`.
-2. **Doble pegado entre 2 Admins:** Admin B pega el mismo mensaje 2 min después → banner de aviso + los 3 controles salen como `🟡 Ya activo` desmarcados por defecto → sin duplicados.
-3. **Race condition simultánea:** Dos Admins confirman el mismo control al mismo tiempo → `pg_advisory_xact_lock` serializa y crea 1 solo pin (el segundo queda `deduped: 1` con `expiresAt` renovado y `dismissVotes = 0`).
-4. **Control levantado (`clear`):** Pegar *"ya se fueron del puente lavalle"* → vista previa sugiere `🔴 Levantado` → Admin confirma → pin desaparece del mapa.
-5. **Fallback sin IA y límites de Nominatim:** Simular fallo de Gemini → entra `preset_fallback` sin bloquear; simular >3 direcciones nuevas o `429` de Nominatim → caen en `needs_pin` sin `504`.
-6. **Seguridad:** Usuario Nivel 2 intenta llamar a `POST /api/interpretar-controles` o `rpc('publish_control_batch')` → `403` / error de permisos.
-7. **Verificación de build:** `npm test` y `npm run build` en verde.
+1. **Refactor `/moderador`:** Verificar que `/perfil` ya no carga código de moderación; aprobar un cadete con foto propia en `Aprobar N2` lo quita inmediatamente de `Pendientes`; reportes de Feria + Lugares aparecen unificados; `Banear` y `Borrar alerta` piden confirmación; `Controles` muestra solo alertas activas.
+2. **Lote mixto desde WhatsApp:** Pegar mensaje real con 2 puntos frecuentes + 1 calle nueva → verificar vista previa en mini-mapa → tocar mapa para ajustar pin → marcar *"Guardar como Punto Frecuente"* → confirmar → ver los 3 controles en `/` con `🚓 Control Policial • 2h 30m`.
+3. **Doble pegado entre 2 Admins:** Admin B pega el mismo mensaje 2 min después → banner de aviso + los 3 controles salen como `🟡 Ya activo` desmarcados por defecto → sin duplicados.
+4. **Race condition simultánea:** Dos Admins confirman el mismo control al mismo tiempo → `pg_advisory_xact_lock` serializa y crea 1 solo pin (el segundo queda `deduped: 1` con `expiresAt` renovado y `dismissVotes = 0`).
+5. **Control levantado (`clear`):** Pegar *"ya se fueron del puente lavalle"* → vista previa sugiere `🔴 Levantado` → Admin confirma → pin desaparece del mapa.
+6. **Fallback sin IA y límites de Nominatim:** Simular fallo de Gemini → entra `preset_fallback` sin bloquear; simular >3 direcciones nuevas o `429` de Nominatim → caen en `needs_pin` sin `504`.
+7. **Seguridad:** Usuario Nivel 2 intenta llamar a `POST /api/interpretar-controles` o `rpc('publish_control_batch')` → `403` / error de permisos.
+8. **Verificación de build:** `npm test` y `npm run build` en verde.
