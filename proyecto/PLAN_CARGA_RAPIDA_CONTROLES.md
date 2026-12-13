@@ -182,28 +182,44 @@ En lugar de seguir cargando `src/pages/PerfilPage.jsx` (1.955 líneas) con una 5
 
 ### 4.1 Estructura del nuevo Panel de Control (`/moderador`)
 1. **Semáforo superior (4 tarjetas compactas):**
-   - `⏳ Solicitudes` *(altas/fotos pendientes reales, corrigiendo el bug actual donde aprobar N2 con foto propia no quitaba al usuario de la lista por no validar `verification_status !== 'approved'`)*
-   - `🚩 Reportes` *(unifica **Reportes de Feria** + **Reportes de Lugares** en una sola bandeja)*
-   - `🚓 En vivo` *(solo alertas **activas ahora mismo** según regla 2.2, sin alertas expiradas)*
-   - `⚠️ Salud` *(errores recientes de `client_error_logs` en las últimas 24 h + botón Super Admin para ejecutar `cleanup_expired_records()`)*
+   - `⏳ Solicitudes`: query dedicada e independiente sobre `profiles` (nunca derivada del listado paginado/buscado de `Comunidad`), excluyendo `role = 'admin'` y `verification_status IN ('approved', 'rejected')` (corrige el bug actual donde aprobar N2 con foto propia dejaba al usuario visible; se aplica el mismo fix de 2 líneas en `src/pages/DirectorioPage.jsx:203-218`).
+   - `🚩 Reportes`: suma **Reportes de Feria** (`alerts` con `badge = '🚩 Reporte Feria'`) + **Reportes de Lugares** (`map_place_reports` con `status = 'open'`) en una sola bandeja.
+   - `🚓 En vivo`: total de alertas **activas ahora mismo** (`SOS + Controles + Calles`), aplicando la vigencia real por tipo (alineada 1:1 con `MapaPage.jsx` y `sosUtils.js`, **sin** recortar `lluvia/obra` a 12 h):
+     - **`SOS`** (`category = 'sos'` o `type = 'sos'`): vigencia por `parseSosAlertRow` (TTL default **90 min**).
+     - **`Controles`** (`category = 'gruas'`, `subType = 'control'`): regla 2.2 (TTL default **2h 30m**, oculto con `dismissVotes >= 2`).
+     - **`Calles — Lluvia/Corte`** (`category = 'lluvia'`, `subType !== 'obra'`): TTL default **5 h**, oculto con `dismissVotes >= 2`.
+     - **`Calles — Obra`** (`category = 'lluvia'`, `subType === 'obra'`): TTL default **30 días**, oculto con **`dismissVotes >= 3`** (consultar `created_at > now() - interval '31 days'` para no ocultar obras vigentes).
+   - `⚠️ Salud`: errores recientes de `client_error_logs` (últimas 24 h) + botón exclusivo **Super Admin** para ejecutar `cleanup_expired_records()` (endurecida a `public.current_user_is_super_admin()` en `migration_control_presets.sql`, mostrando en toast los contadores `deleted_alerts`, `deleted_shifts`, `deleted_announcements`, `deleted_logs`, `deleted_control_import_logs`).
+
 2. **4 pestañas orientadas a tareas (tira horizontal limpia en móvil):**
-   - **`Pendientes`** *(default)*: Solicitudes de Cadete/Foto + Reportes de Feria (`🚩 Reporte Feria`) + Reportes de Lugares en un solo lugar.
-   - **`Controles`**: Arriba **`QuickControlLoader.jsx`** (Pegar WhatsApp con IA + Puntos Frecuentes en 1 toque); abajo **solo alertas activas en vivo** con filtros (`SOS`, `Controles`, `Calles`), botón `Ver en mapa` y borrado con confirmación.
-   - **`Comunidad`**: Buscador real en Supabase (`ilike` sin el tope de 150 perfiles), filtros rápidos (`Todos`, `Admins`, `Baneados`, `Sin foto`), confirmación obligatoria antes de **Banear** o **Cambiar rol**, y acceso rápido para **Publicar/Borrar Avisos Oficiales**.
+   - **`Pendientes`** *(default)*:
+     - **Solicitudes de Cadete/Foto** (Lightbox + WhatsApp + Aprobar N2 / Aprobar Feria / Rechazar).
+     - **Reportes de Feria** (parseando `extra`: `itemId`, `itemTitle`, `itemPrice`, `sellerName`; **Descartar** = `DELETE alerts` por `id`; **Borrar publicación** con confirmación = `DELETE directory_items` por `itemId` si no es `seed-`/`local-` + `DELETE alerts` por `id`).
+     - **Reportes de Lugares** (mismas acciones actuales + `Ver en mapa`).
+   - **`Controles`**:
+     - Arriba: **`QuickControlLoader.jsx`** (Pegar WhatsApp con IA + Puntos Frecuentes en 1 toque), recibiendo callback `onBatchPublished` para refrescar de inmediato la lista de alertas activas y el KPI `🚓 En vivo`.
+     - Abajo: **solo alertas activas en vivo** (reglas de vigencia 4.1) con filtros (`Todas`, `SOS`, `Controles`, `Calles`), botón **`Ver en mapa`** usando `navigate('/', { state: { focusCoords: [lat, lng], focusLayer, focusPlaceId: alert.id } })` (`focusLayer` en `'sos' | 'controles' | 'calles'`), y borrado con confirmación.
+   - **`Comunidad`**:
+     - **Buscador server-side en Supabase** (debounce ~300 ms, paginación de 50 en 50 + botón *"Cargar más"*): sanitiza caracteres especiales de PostgREST (`, ( ) * % _ \`) antes de armar `.or('full_name.ilike.%q%,email.ilike.%q%,whatsapp.ilike.%q%,zone.ilike.%q%')` para evitar `400 Bad Request` al pegar números como `(388) 412-3456`.
+     - **Filtros rápidos server-side:** `Todos`, `Admins` (`role = 'admin'`), `Baneados` (`is_banned = true`), y `Sin foto` (`avatar_url.is.null,avatar_url.eq.,avatar_url.ilike.%photo-1534528741775-53994a69daeb%`, alineado a `DEFAULT_AVATAR_URL` y `hasCustomProfilePhoto`).
+     - **Confirmación obligatoria** antes de **Banear/Desbanear** o **Cambiar rol**.
+     - **Avisos Oficiales:** publicar/borrar avisos reutilizando el mismo helper compartido con `NoticiasPage.jsx` (`public.announcements` con fallback automático a `public.alerts` `badge = '📢 Aviso Admin'`).
    - **`Lugares`**: Catálogo completo de Gomerías, Negocios y Clientes (`Sin verificar`, zoom de foto, verificar/borrar).
 
 ### 4.2 Archivos nuevos y modificados
 
 | Archivo | Cambio concreto |
 | :--- | :--- |
-| `src/pages/ModeradorPage.jsx` *(nuevo)* | Nueva página exclusiva de `/moderador` (lazy-loaded en `src/App.jsx`) con Semáforo superior, las 4 pestañas (`Pendientes`, `Controles`, `Comunidad`, `Lugares`), confirmaciones en acciones destructivas, búsqueda server-side de usuarios, vista rápida de `client_error_logs` y botón Super Admin de `cleanup_expired_records()`. |
-| `src/pages/PerfilPage.jsx` + `src/App.jsx` | Retirar la vista de moderación de `PerfilPage.jsx` (queda 100% dedicada a Login/Registro/Mi Perfil) y apuntar `/moderador` en `App.jsx` a `<ModeradorPage />` dentro de `<AdminOnlyRoute>`. |
+| `src/pages/ModeradorPage.jsx` *(nuevo)* | Nueva página exclusiva de `/moderador` (lazy-loaded en `src/App.jsx`) con Semáforo superior, 4 pestañas (`Pendientes`, `Controles`, `Comunidad`, `Lugares`), query independiente de `Solicitudes`, búsqueda server-side sanitizada + paginada de usuarios, Reportes de Feria + Lugares unificados, alertas activas por tipo con `Ver en mapa`, confirmaciones en acciones destructivas, vista de `client_error_logs` y botón Super Admin de `cleanup_expired_records()`. |
+| `src/pages/PerfilPage.jsx` + `src/App.jsx` | Retirar la vista de moderación, los Lightboxes admin (`expandedPhotoUser`, `expandedPlacePhoto`) y sus imports sin uso de `PerfilPage.jsx` (conservando `location.state?.highlightPhotoUpload`). En `App.jsx`, apuntar `/moderador` a `<ModeradorPage />` dentro de `<AdminOnlyRoute>`. |
+| `src/pages/DirectorioPage.jsx` | Aplicar el mismo fix de 2 líneas en `pendingRequests` (`DirectorioPage.jsx:203-218`) excluyendo `verification_status === 'approved'`. |
+| `src/lib/announcementsUtils.js` *(nuevo)* | Helper compartido entre `NoticiasPage.jsx` y `ModeradorPage.jsx` para listar/publicar/borrar Avisos Oficiales (`public.announcements` + fallback `public.alerts`). |
 | `src/lib/placeMatchUtils.js` | Reutilizar sin duplicar `calculateDistanceMeters` y `normalizePlaceText`. |
-| `src/lib/controlQuickLoaderUtils.js` *(nuevo)* | `redactWhatsAppPii`, normalización/hash de texto, validación de bounding box Jujuy, matcher determinista de `control_presets` (fallback sin IA) y sanitización/whitelist de respuestas de la IA. |
-| `src/components/QuickControlLoader.jsx` *(nuevo)* | Montado en la pestaña **`Controles`** de `ModeradorPage.jsx`. Interfaz móvil con 2 sub-modos: **Pegar WhatsApp (IA)** (textarea máx. 2000 chars + aviso *"Evitá pegar teléfonos, patentes o datos personales"*, banner de mensaje ya procesado, tarjetas editables `🟢 Nuevo`, `🟡 Ya activo`, `🔴 Levantado`, `🟠 Ubicar en mapa`, mini-mapa Leaflet con **toque para ubicar/mover pin** —y botón de mapa ampliado—, tilde *"Guardar como Punto Frecuente"*) y **Puntos Frecuentes (1 toque)** (checkboxes rápidos + CRUD de presets y apodos). Botón único `"Aplicar cambios"` con bloqueo anti-doble-clic invocando `publish_control_batch`. |
+| `src/lib/controlQuickLoaderUtils.js` *(nuevo)* | `redactWhatsAppPii`, sanitización PostgREST para buscador de `Comunidad`, normalización/hash de texto, validación de bounding box Jujuy, matcher determinista de `control_presets` (fallback sin IA) y sanitización/whitelist de respuestas de la IA. |
+| `src/components/QuickControlLoader.jsx` *(nuevo)* | Montado en la pestaña **`Controles`** de `ModeradorPage.jsx` con callback `onBatchPublished`. Interfaz móvil con 2 sub-modos: **Pegar WhatsApp (IA)** (textarea máx. 2000 chars + aviso *"Evitá pegar teléfonos, patentes o datos personales"*, banner de mensaje ya procesado, tarjetas editables `🟢 Nuevo`, `🟡 Ya activo`, `🔴 Levantado`, `🟠 Ubicar en mapa`, mini-mapa Leaflet con **toque para ubicar/mover pin** —y botón de mapa ampliado—, tilde *"Guardar como Punto Frecuente"*) y **Puntos Frecuentes (1 toque)** (checkboxes rápidos + CRUD de presets y apodos). Botón único `"Aplicar cambios"` con bloqueo anti-doble-clic invocando `publish_control_batch`. |
 | `api/interpretar-controles.js` *(nuevo)* + `vite.config.js` | Endpoint Serverless en Vercel + middleware dev local equivalente para `npm run dev`. |
 | `vercel.json` | Agregar `"functions": { "api/interpretar-controles.js": { "maxDuration": 25 } }`. |
-| `supabase/migration_control_presets.sql` *(nuevo)* + `supabase/schema.sql` | `try_parse_jsonb`, `control_presets`, `control_import_logs`, RLS, `publish_control_batch` (`SECURITY DEFINER` + advisory lock + `GRANT EXECUTE` + `left(..., 1200)` en `description`) y purga en `cleanup_expired_records()`. |
+| `supabase/migration_control_presets.sql` *(nuevo)* + `supabase/schema.sql` | `try_parse_jsonb`, `control_presets`, `control_import_logs`, RLS, `publish_control_batch` (`SECURITY DEFINER` + advisory lock + `GRANT EXECUTE` + `left(..., 1200)` en `description`), purga de `control_import_logs > 30 días` y endurecimiento de `cleanup_expired_records()` a `current_user_is_super_admin()`. |
 | `.env.example` + `package.json` | Documentar `GEMINI_API_KEY`, `GEMINI_MODEL` y variables Supabase server; actualizar `"test"` a `"node --test tests"` (portable en Linux/Windows). |
 
 ---
@@ -212,13 +228,14 @@ En lugar de seguir cargando `src/pages/PerfilPage.jsx` (1.955 líneas) con una 5
 
 ### 5.1 Pruebas automatizadas (`tests/controlQuickLoader.test.mjs`)
 1. **`redactWhatsAppPii` y `textHash`:** elimina encabezados de WhatsApp, teléfonos, emails y DNIs; textos equivalentes generan el mismo SHA-256.
-2. **Matcher determinista fallback (sin IA):** reconoce apodos con/sin tildes y frases de levantamiento (*"ya se levantó el puente"*).
-3. **Cruce espacial y visibilidad:** ignora controles con `expiresAt <= now` o `dismissVotes >= 2`; detecta duplicados `<= 120 m` incluso si el control superó las 3h por votos *"Sigue ahí"*.
-4. **Resiliencia y seguridad:** rechaza coordenadas fuera de Jujuy (`needs_pin`), descarta `presetId`/`matchedAlertId` inventados por la IA y soporta JSON malformado o intentos de prompt-injection con etiquetas cerradas.
+2. **Sanitización PostgREST:** buscar `(388) 412-3456, test*` no rompe `.or(...ilike...)`.
+3. **Matcher determinista fallback (sin IA):** reconoce apodos con/sin tildes y frases de levantamiento (*"ya se levantó el puente"*).
+4. **Cruce espacial y visibilidad:** ignora controles con `expiresAt <= now` o `dismissVotes >= 2`; detecta duplicados `<= 120 m` incluso si el control superó las 3h por votos *"Sigue ahí"*; preserva obras activas de hasta 30 días (`dismissVotes < 3`).
+5. **Resiliencia y seguridad:** rechaza coordenadas fuera de Jujuy (`needs_pin`), descarta `presetId`/`matchedAlertId` inventados por la IA y soporta JSON malformado o intentos de prompt-injection con etiquetas cerradas.
 
 ### 5.2 Pruebas E2E manuales (pre-producción)
-1. **Refactor `/moderador`:** Verificar que `/perfil` ya no carga código de moderación; aprobar un cadete con foto propia en `Aprobar N2` lo quita inmediatamente de `Pendientes`; reportes de Feria + Lugares aparecen unificados; `Banear` y `Borrar alerta` piden confirmación; `Controles` muestra solo alertas activas.
-2. **Lote mixto desde WhatsApp:** Pegar mensaje real con 2 puntos frecuentes + 1 calle nueva → verificar vista previa en mini-mapa → tocar mapa para ajustar pin → marcar *"Guardar como Punto Frecuente"* → confirmar → ver los 3 controles en `/` con `🚓 Control Policial • 2h 30m`.
+1. **Refactor `/moderador`:** Verificar que `/perfil` ya no carga código de moderación; aprobar un cadete con foto propia en `Aprobar N2` lo quita inmediatamente de `Pendientes` y de `/directorio`; reportes de Feria + Lugares aparecen unificados y se pueden descartar/borrar; `Banear`, cambiar rol y `Borrar alerta` piden confirmación; `Controles` muestra solo alertas activas (incluyendo obras vigentes > 12 h) con `Ver en mapa`; buscar `(388) ...` y filtrar `Sin foto` en `Comunidad` funcionan sin error; `cleanup_expired_records()` solo accesible para Super Admin.
+2. **Lote mixto desde WhatsApp:** Pegar mensaje real con 2 puntos frecuentes + 1 calle nueva → verificar vista previa en mini-mapa → tocar mapa para ajustar pin → marcar *"Guardar como Punto Frecuente"* → confirmar → ver los 3 controles en `/` con `🚓 Control Policial • 2h 30m` y refresco inmediato en `Controles`.
 3. **Doble pegado entre 2 Admins:** Admin B pega el mismo mensaje 2 min después → banner de aviso + los 3 controles salen como `🟡 Ya activo` desmarcados por defecto → sin duplicados.
 4. **Race condition simultánea:** Dos Admins confirman el mismo control al mismo tiempo → `pg_advisory_xact_lock` serializa y crea 1 solo pin (el segundo queda `deduped: 1` con `expiresAt` renovado y `dismissVotes = 0`).
 5. **Control levantado (`clear`):** Pegar *"ya se fueron del puente lavalle"* → vista previa sugiere `🔴 Levantado` → Admin confirma → pin desaparece del mapa.
