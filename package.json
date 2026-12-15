@@ -7,7 +7,7 @@
     "dev": "npx vite",
     "build": "npx vite build",
     "preview": "npx vite preview",
-    "test": "node --test tests/hardening.test.mjs"
+    "test": "node --test \"tests/*.test.mjs\""
   },
   "keywords": [],
   "author": "",

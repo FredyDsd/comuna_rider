@@ -14,6 +14,7 @@ const TurnosPage = lazy(() => import('./pages/TurnosPage'));
 const NoticiasPage = lazy(() => import('./pages/NoticiasPage'));
 const DirectorioPage = lazy(() => import('./pages/DirectorioPage'));
 const PerfilPage = lazy(() => import('./pages/PerfilPage'));
+const ModeradorPage = lazy(() => import('./pages/ModeradorPage'));
 
 function RouteLoader() {
   return (
@@ -94,12 +95,12 @@ export default function App() {
                   </CadeteOnlyRoute>
                 }
               />
-              <Route path="perfil" element={<PerfilPage mode="perfil" />} />
+              <Route path="perfil" element={<PerfilPage />} />
               <Route
                 path="moderador"
                 element={
                   <AdminOnlyRoute>
-                    <PerfilPage mode="moderador" />
+                    <ModeradorPage />
                   </AdminOnlyRoute>
                 }
               />

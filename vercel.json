@@ -1,4 +1,9 @@
 {
+  "functions": {
+    "api/interpretar-controles.js": {
+      "maxDuration": 25
+    }
+  },
   "headers": [
     {
       "source": "/(.*)",
