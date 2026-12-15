@@ -201,7 +201,7 @@ export default function DirectorioPage() {
         .select('id, email, full_name, whatsapp, role, verification_status, verification_requested_at, avatar_url, created_at')
         .neq('role', 'admin')
         .or(
-          'verification_status.eq.pending,and(avatar_url.not.is.null,verification_status.neq.rejected,role.neq.cadete_emprendedor)'
+          'verification_status.eq.pending,and(avatar_url.not.is.null,verification_status.neq.rejected,verification_status.neq.approved,role.neq.cadete_emprendedor)'
         )
         .order('verification_requested_at', { ascending: false, nullsFirst: false })
         .order('created_at', { ascending: false })
@@ -211,6 +211,7 @@ export default function DirectorioPage() {
         const pending = data.filter(
           (p) =>
             p.role !== 'admin' &&
+            p.verification_status !== 'approved' &&
             (p.verification_status === 'pending' ||
               (hasCustomProfilePhoto(p) &&
                 p.role !== 'cadete_emprendedor' &&
