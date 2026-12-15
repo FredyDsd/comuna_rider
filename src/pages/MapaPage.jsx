@@ -848,9 +848,12 @@ export default function MapaPage() {
   useModalBackHandler(isPlacingPin, handleCancelPlacing);
   useModalBackHandler(isDrawingRoute, handleCancelDrawingRoute);
   useModalBackHandler(isReportModalOpen, closeReportModal);
-  useModalBackHandler(Boolean(isReportModalOpen && reportLayer), handleBackToReportCategories);
   useModalBackHandler(
-    Boolean(isReportModalOpen && reportLayer === 'calles' && reportSubType),
+    Boolean(isReportModalOpen && reportLayer && canUseCadeteTools),
+    handleBackToReportCategories
+  );
+  useModalBackHandler(
+    Boolean(isReportModalOpen && reportLayer === 'calles' && reportSubType && canUseCadeteTools),
     () => setReportSubType(null)
   );
   useModalBackHandler(Boolean(isSosModalOpen && canUseCadeteTools), closeSosModal);
@@ -1565,7 +1568,14 @@ export default function MapaPage() {
     }
 
     setPickedCoords(coords);
-    resetReportModalState(canUseCadeteTools ? null : 'ruta');
+    if (!canUseCadeteTools) {
+      clearReportFormFields();
+      setReportTab('ruta');
+      setReportLayer('controles');
+      setReportSubType('control');
+    } else {
+      resetReportModalState(null);
+    }
     setIsReportModalOpen(true);
   };
 
@@ -1787,6 +1797,10 @@ export default function MapaPage() {
   const handlePublishAlert = async () => {
     if (!canWriteMap || !user) {
       navigate('/perfil');
+      return;
+    }
+    if (!canUseCadeteTools && reportLayer !== 'controles') {
+      showToast('Las cuentas Ciudadano solo pueden publicar Controles de Policía.');
       return;
     }
     if (
@@ -2056,6 +2070,10 @@ export default function MapaPage() {
       }
       return;
     }
+    if (item.layer !== 'controles' && !canUseCadeteTools) {
+      showToast('Solo cadetes verificados pueden confirmar alertas en esta capa.');
+      return;
+    }
     if (confirmedItems[item.id] || busyItemId === item.id) return;
 
     const prevConfirmCount = item.confirmCount || 1;
@@ -2120,6 +2138,10 @@ export default function MapaPage() {
   const handleDismissOrDelete = async (item) => {
     if (!canWriteMap) {
       navigate('/perfil');
+      return;
+    }
+    if (item.layer !== 'controles' && !canUseCadeteTools) {
+      showToast('Solo cadetes verificados pueden interactuar en esta capa.');
       return;
     }
     if (busyItemId === item.id) return;
@@ -2454,8 +2476,8 @@ export default function MapaPage() {
       navigate('/perfil');
       return;
     }
-    if (place.layer !== 'gomerias' && !canUseCadeteTools) {
-      showToast('Solo cadetes verificados pueden reportar este elemento.');
+    if (!canUseCadeteTools) {
+      showToast('Solo cadetes verificados pueden reportar elementos del mapa.');
       return;
     }
     setReportingTarget({ place, note });
@@ -2859,8 +2881,12 @@ export default function MapaPage() {
 
   const layerDescriptions = {
     controles: 'Controles móviles expiran solos a las 2h 30m (o con 2 votos "Ya se fue")',
-    calles: 'Badenes por lluvia duran 5h • Calles rotas/obras duran 30 días',
-    gomerias: 'Agenda estable de gomerías y talleres • Editable 15 min si no tiene notas',
+    calles: canUseCadeteTools
+      ? 'Badenes por lluvia duran 5h • Calles rotas/obras duran 30 días'
+      : 'Calles rotas, obras y badenes en vivo • Solo lectura para cuentas Ciudadano',
+    gomerias: canUseCadeteTools
+      ? 'Agenda estable de gomerías y talleres • Editable 15 min si no tiene notas'
+      : 'Agenda de gomerías y talleres de Jujuy • Solo lectura para cuentas Ciudadano',
     negocios: 'Locales y comercios registrados por deliverys: demoras, acceso y teléfono',
     clientes: 'Historial colaborativo de direcciones (sin teléfonos personales)',
     sos: 'Emergencias y auxilios mecánicos en vivo de deliverys verificados',
@@ -3199,10 +3225,14 @@ export default function MapaPage() {
               type="button"
             >
               <span className="material-symbols-outlined text-lg text-primary-fixed">
-                {!canWriteMap ? 'lock' : 'add_location_alt'}
+                {!canWriteMap ? 'lock' : !canUseCadeteTools ? 'local_police' : 'add_location_alt'}
               </span>
               <span className="font-label-md text-label-md">
-                {!canWriteMap ? 'Ingresar para Reportar' : 'Agregar Alerta'}
+                {!canWriteMap
+                  ? 'Ingresar para Reportar'
+                  : !canUseCadeteTools
+                    ? 'Reportar Control'
+                    : 'Agregar Alerta'}
               </span>
             </button>
           </div>
@@ -3392,19 +3422,21 @@ export default function MapaPage() {
                     {/* Edición, borrado y reporte de lugares permanentes */}
                     {(() => {
                       const canEditCurrentPlace =
+                        canUseCadeteTools &&
                         item.isPermanent &&
                         (item.storageTable === 'map_places' || !item.isFromDb) &&
                         canUserEditPlace(item, { userId: user?.id, isAdmin, nowMs: clockMs });
                       const canDeleteCurrentPlace =
+                        canUseCadeteTools &&
                         item.isPermanent &&
                         canUserDeletePlace(item, { userId: user?.id, isAdmin, nowMs: clockMs }) &&
                         (!item.isFromDb || item.storageTable === 'map_places' || isAdmin);
                       const canReportPlace =
+                        canUseCadeteTools &&
                         item.isPermanent &&
                         item.isFromDb &&
                         item.storageTable === 'map_places' &&
-                        user &&
-                        (item.layer === 'gomerias' ? canWriteMap : canUseCadeteTools);
+                        user;
                       const editMinsLeft =
                         !isAdmin && canEditCurrentPlace
                           ? getPlaceEditRemainingMinutes(item, clockMs)
@@ -3831,39 +3863,45 @@ export default function MapaPage() {
                 {/* BOTONES COMUNES PARA CAPAS TEMPORALES (CONTROLES Y CALLES) */}
                 {(item.layer === 'controles' || item.layer === 'calles') && (
                   <div className="flex items-center justify-between pt-1">
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={busyItemId === item.id}
-                        onClick={() => handleConfirmStillThere(item)}
-                        className={`px-3 py-1 rounded-full font-label-sm text-label-sm font-bold flex items-center gap-1 active:scale-95 transition-all disabled:opacity-60 ${isConfirmed
-                            ? 'bg-primary text-on-primary'
-                            : 'bg-surface-container-low text-primary hover:bg-primary/10'
-                          }`}
-                      >
-                        <span className="material-symbols-outlined text-sm">thumb_up</span>
-                        <span>Sigue ahí ({item.confirmCount || 1})</span>
-                      </button>
+                    {item.layer === 'controles' || canUseCadeteTools ? (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={busyItemId === item.id}
+                          onClick={() => handleConfirmStillThere(item)}
+                          className={`px-3 py-1 rounded-full font-label-sm text-label-sm font-bold flex items-center gap-1 active:scale-95 transition-all disabled:opacity-60 ${isConfirmed
+                              ? 'bg-primary text-on-primary'
+                              : 'bg-surface-container-low text-primary hover:bg-primary/10'
+                            }`}
+                        >
+                          <span className="material-symbols-outlined text-sm">thumb_up</span>
+                          <span>Sigue ahí ({item.confirmCount || 1})</span>
+                        </button>
 
-                      <button
-                        type="button"
-                        disabled={busyItemId === item.id}
-                        onClick={() => handleDismissOrDelete(item)}
-                        className={`px-2.5 py-1 rounded-full font-label-sm text-label-sm font-bold flex items-center gap-1 active:scale-95 disabled:opacity-60 ${isDismissed
-                            ? 'bg-error-container text-on-error-container'
-                            : 'bg-surface-container-low text-secondary hover:bg-surface-container'
-                          }`}
-                      >
-                        <span className="material-symbols-outlined text-sm">
-                          {isOwnerOrAdmin ? 'delete' : 'flag'}
-                        </span>
-                        <span>
-                          {isOwnerOrAdmin
-                            ? 'Borrar'
-                            : `Ya se fue (${item.dismissVotes || 0}/${item.subType === 'obra' ? 3 : 2})`}
-                        </span>
-                      </button>
-                    </div>
+                        <button
+                          type="button"
+                          disabled={busyItemId === item.id}
+                          onClick={() => handleDismissOrDelete(item)}
+                          className={`px-2.5 py-1 rounded-full font-label-sm text-label-sm font-bold flex items-center gap-1 active:scale-95 disabled:opacity-60 ${isDismissed
+                              ? 'bg-error-container text-on-error-container'
+                              : 'bg-surface-container-low text-secondary hover:bg-surface-container'
+                            }`}
+                        >
+                          <span className="material-symbols-outlined text-sm">
+                            {isOwnerOrAdmin ? 'delete' : 'flag'}
+                          </span>
+                          <span>
+                            {isOwnerOrAdmin
+                              ? 'Borrar'
+                              : `Ya se fue (${item.dismissVotes || 0}/${item.subType === 'obra' ? 3 : 2})`}
+                          </span>
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="font-body-sm text-[11px] text-secondary font-semibold">
+                        Solo lectura • Verificá tu cuenta para aportar
+                      </span>
+                    )}
 
                     {item.verified ? (
                       <span className="font-label-sm text-[11px] text-tertiary flex items-center gap-0.5 font-bold">
@@ -4024,7 +4062,7 @@ export default function MapaPage() {
               {/* Header */}
               <header className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
-                  {Boolean(reportLayer) && (
+                  {Boolean(reportLayer && canUseCadeteTools) && (
                     <button
                       type="button"
                       onClick={handleReportModalStepBack}
@@ -4040,7 +4078,11 @@ export default function MapaPage() {
                     id="sheet-title"
                     className="text-[20px] leading-[26px] tracking-[-0.25px] font-extrabold text-on-surface truncate"
                   >
-                    {isChoosingCalleSubType ? 'Calle Rota o Evento' : 'Agregar Punto al Mapa'}
+                    {!canUseCadeteTools
+                      ? 'Reportar Control de Policía'
+                      : isChoosingCalleSubType
+                        ? 'Calle Rota o Evento'
+                        : 'Agregar Punto al Mapa'}
                   </h1>
                 </div>
                 <button
@@ -4228,13 +4270,15 @@ export default function MapaPage() {
                           {selectedReportSummary.label}
                         </span>
                       </div>
-                      <button
-                        type="button"
-                        onClick={handleBackToReportCategories}
-                        className="px-2.5 py-1 rounded-full bg-white/20 hover:bg-white/30 text-white font-label-sm text-[11px] font-extrabold shrink-0 transition-colors"
-                      >
-                        Cambiar
-                      </button>
+                      {canUseCadeteTools && (
+                        <button
+                          type="button"
+                          onClick={handleBackToReportCategories}
+                          className="px-2.5 py-1 rounded-full bg-white/20 hover:bg-white/30 text-white font-label-sm text-[11px] font-extrabold shrink-0 transition-colors"
+                        >
+                          Cambiar
+                        </button>
+                      )}
                     </div>
                   )}
                   {isPermanentReportLayer && mergeTargetItem && (

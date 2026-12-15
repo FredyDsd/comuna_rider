@@ -249,21 +249,18 @@ create policy "Usuarios habilitados reportan lugares o notas"
   with check (
     auth.uid() = reporter_id
     and not public.current_user_is_banned()
+    and public.current_user_is_cadete()
     and (
       (
         note_id is null
         and exists (
           select 1 from public.map_places p
           where p.id = place_id
-            and (
-              p.place_type = 'gomeria'
-              or (p.place_type in ('negocio', 'cliente') and public.current_user_is_cadete())
-            )
+            and p.place_type in ('gomeria', 'negocio', 'cliente')
         )
       )
       or (
         note_id is not null
-        and public.current_user_is_cadete()
         and exists (
           select 1 from public.map_place_notes n
           where n.id = note_id
@@ -321,6 +318,7 @@ create policy "Autor edita en 15 min sin notas ajenas o admin edita"
     or (
       auth.uid() = user_id
       and not public.current_user_is_banned()
+      and public.current_user_is_cadete()
       and created_at >= now() - interval '15 minutes'
       and not public.map_place_has_third_party_notes(id, user_id)
     )
@@ -330,6 +328,7 @@ create policy "Autor edita en 15 min sin notas ajenas o admin edita"
     or (
       auth.uid() = user_id
       and not public.current_user_is_banned()
+      and public.current_user_is_cadete()
       and created_at >= now() - interval '15 minutes'
       and not public.map_place_has_third_party_notes(id, user_id)
     )
@@ -345,6 +344,7 @@ create policy "Autor borra en 15 min sin notas ajenas o admin borra"
     or (
       auth.uid() = user_id
       and not public.current_user_is_banned()
+      and public.current_user_is_cadete()
       and created_at >= now() - interval '15 minutes'
       and not public.map_place_has_third_party_notes(id, user_id)
     )
@@ -372,6 +372,10 @@ begin
 
   actor_is_admin := public.current_user_is_admin();
   actor_is_cadete := public.current_user_is_cadete();
+
+  if not actor_is_admin and not actor_is_cadete then
+    raise exception 'Solo cadetes verificados pueden registrar lugares permanentes en el mapa.';
+  end if;
 
   select p.full_name into profile_name
   from public.profiles p
@@ -410,9 +414,7 @@ begin
     where mp.user_id = auth.uid()
       and mp.created_at >= now() - interval '1 hour';
 
-    if not actor_is_cadete and recent_count >= 2 then
-      raise exception 'Alcanzaste el límite de 2 lugares por hora para cuentas Nivel 1.';
-    elsif actor_is_cadete and recent_count >= 5 then
+    if recent_count >= 5 then
       raise exception 'Alcanzaste el límite de 5 lugares nuevos por hora. Probá más tarde.';
     end if;
   end if;
@@ -489,6 +491,7 @@ begin
 
   if auth.uid() is distinct from old.user_id
     or public.current_user_is_banned()
+    or not public.current_user_is_cadete()
     or old.created_at < now() - interval '15 minutes'
     or public.map_place_has_third_party_notes(old.id, old.user_id) then
     raise exception 'La ventana de 15 minutos sin notas ajenas expiró. Solo un administrador puede modificar este lugar.';
@@ -741,6 +744,7 @@ create policy "Usuarios suben fotos en su carpeta de lugares"
   with check (
     bucket_id = 'map-place-photos'
     and not public.current_user_is_banned()
+    and public.current_user_is_cadete()
     and (storage.foldername(name))[1] = auth.uid()::text
   );
 
@@ -751,14 +755,14 @@ create policy "Autor o admin actualiza fotos de lugares"
   using (
     bucket_id = 'map-place-photos'
     and (
-      ((storage.foldername(name))[1] = auth.uid()::text and not public.current_user_is_banned())
+      ((storage.foldername(name))[1] = auth.uid()::text and not public.current_user_is_banned() and public.current_user_is_cadete())
       or public.current_user_is_admin()
     )
   )
   with check (
     bucket_id = 'map-place-photos'
     and (
-      ((storage.foldername(name))[1] = auth.uid()::text and not public.current_user_is_banned())
+      ((storage.foldername(name))[1] = auth.uid()::text and not public.current_user_is_banned() and public.current_user_is_cadete())
       or public.current_user_is_admin()
     )
   );
@@ -770,7 +774,7 @@ create policy "Autor o admin borra fotos de lugares"
   using (
     bucket_id = 'map-place-photos'
     and (
-      ((storage.foldername(name))[1] = auth.uid()::text and not public.current_user_is_banned())
+      ((storage.foldername(name))[1] = auth.uid()::text and not public.current_user_is_banned() and public.current_user_is_cadete())
       or public.current_user_is_admin()
     )
   );

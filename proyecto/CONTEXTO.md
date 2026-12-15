@@ -78,6 +78,7 @@ VITE_SUPABASE_ANON_KEY=tu_anon_key_aqui
 
 ## Reglas Operativas Clave
 - Los visitantes no logueados solo leen capas públicas del mapa (`gruas`, `lluvia`, `gomeria`), sin acceder a PII (`profiles`), `Turnos`, `Novedades`, `Feria` ni `SOS`.
+- Las cuentas **Ciudadano (Nivel 1)** ven las capas públicas (`Controles`, `Calles`, `Gomerías`) y solo pueden publicar/interactuar en **Controles de Policía** (`gruas`); `Calles`, `Gomerías` y las capas Nivel 2+ quedan restringidas a Cadetes Verificados (N2+) en UI y RLS.
 - Cada escritura en `alerts`, `map_places`, `map_place_notes`, `map_place_reports`, `shifts`, `directory_items` y `announcements` requiere autenticación en Supabase, queda trazada con `user_id`/`reporter_id` y está validada por RLS y triggers en PostgreSQL.
 - Toda regla vigente de negocio y UX se consulta en `proyecto/DESICIONES.md`.
 - El checklist de hardening, pendientes pre-público abierto y manual de contingencia se consultan en `proyecto/SEGURIDAD.md`.

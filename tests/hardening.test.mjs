@@ -702,5 +702,23 @@ test('routePointsUtils y mapa: valida tramos de 2 a 6 puntos en Jujuy y persiste
   assert.match(jujuyMapSrc, /L\.polyline\(/);
 });
 
+test('Ciudadano Nivel 1: restringido a ver Calles/Gomerías en solo lectura y operar únicamente en Controles', () => {
+  const mapaSrc = readRepoFile('src/pages/MapaPage.jsx');
+  assert.match(mapaSrc, /Reportar Control/);
+  assert.match(mapaSrc, /if \(!canUseCadeteTools && reportLayer !== 'controles'\)/);
+  assert.match(mapaSrc, /if \(item\.layer !== 'controles' && !canUseCadeteTools\)/);
+  assert.match(mapaSrc, /Solo lectura • Verificá tu cuenta para aportar/);
+
+  for (const sqlPath of [
+    'supabase/schema.sql',
+    'supabase/migration_ciudadano_controles_only.sql',
+  ]) {
+    const sql = readRepoFile(sqlPath);
+    assert.match(sql, /Solo cadetes verificados pueden registrar lugares permanentes en el mapa\./);
+    assert.match(sql, /\(category in \('lluvia', 'sos', 'cuponeros', 'gomeria'\) or type = 'sos' or coalesce\(badge, ''\) = '🚩 Reporte Feria'\)\s*and public\.current_user_is_cadete\(\)/);
+    assert.match(sql, /bucket_id = 'map-place-photos'[\s\S]*?public\.current_user_is_cadete\(\)/);
+  }
+});
+
 
 
