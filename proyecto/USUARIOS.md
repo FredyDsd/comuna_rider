@@ -7,8 +7,9 @@ Para abrir la participación comunitaria en el mapa de alertas a los vecinos de 
 ### 1. Nivel 1: "Ciudadano" (`ciudadano`) — Usuario registrado base
 - **Asignación:** Rol por defecto al registrarse (`signUpWithEmail` / `signInWithGoogle`). Al crear la cuenta no se obliga a subir imagen inmediata; si no tiene foto propia usa `DEFAULT_AVATAR_URL`.
 - **Permisos:**
-  - Puede ver y aportar alertas viales/ciudadanas en el **Mapa de Jujuy** (cada alerta queda vinculada a su `user_id`).
-  - No accede a **Turnos**, **Novedades** ni **Feria «Mulitas emprendedoras»** hasta ser verificado como Cadete (Nivel 2).
+  - Puede ver las 3 capas públicas del **Mapa de Jujuy** (`Controles`, `Calles` y `Gomerías`), pero **únicamente puede publicar, confirmar ("Sigue ahí"), votar ("Ya se fue") y borrar sus propios avisos en `Controles` de Policía** (`category = 'gruas'`, cada alerta queda vinculada a su `user_id`).
+  - En **`Calles`** (obras/badenes) y **`Gomerías`** tiene acceso de **solo lectura** (no puede publicar, editar, borrar, votar ni reportar con `flag`).
+  - No accede a **Turnos**, **Novedades**, **Feria «Mulitas emprendedoras»** ni capas **Negocios / Clientes / SOS** hasta ser verificado como Cadete (Nivel 2).
   - Puede cargar su foto de perfil y WhatsApp desde **Mi Perfil** (`/perfil`) para solicitar verificación como Cadete (N2).
 
 ### 2. Nivel 2: "Cadete Verificado" (`cadete_verificado`)
