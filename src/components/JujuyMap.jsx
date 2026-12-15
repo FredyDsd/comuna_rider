@@ -1,6 +1,14 @@
 import React, { useEffect, useRef } from 'react';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
+import {
+  sanitizeRoutePoints,
+  estimateRouteLengthMeters,
+  formatRouteDistance,
+  getRouteMidpoint,
+  ROUTE_MIN_POINTS,
+  ROUTE_MAX_POINTS,
+} from '../lib/routePointsUtils';
 
 // Límite geográfico con margen de +10 km alrededor de Gran San Salvador de Jujuy + Alto Comedero + Palpalá
 // Permite navegar con holgura toda el área metropolitana sin irse a Salta o Humahuaca.
@@ -183,6 +191,75 @@ function createPinIcon(type = 'critical', isTemp = false, imageUrl = '') {
   });
 }
 
+function createCalleZoomIcon({ zoom = 14, hasRoute = false, subType = 'obra' } = {}) {
+  if (hasRoute) {
+    const bg = subType === 'obra' ? '#dc2626' : '#ea580c';
+    const size = zoom >= 16 ? 26 : zoom === 15 ? 22 : zoom === 14 ? 18 : 12;
+    const borderW = zoom >= 15 ? 2 : zoom === 14 ? 1.5 : 2;
+    const fontSize = zoom >= 16 ? 13 : zoom === 15 ? 11 : 9;
+    const content = zoom <= 13 ? '' : '🚧';
+    const half = size / 2;
+
+    return L.divIcon({
+      className: 'custom-jujuy-pin custom-calle-route-pin',
+      html: `<div style="width:${size}px;height:${size}px;border-radius:9999px;background:${bg};color:#ffffff;display:flex;align-items:center;justify-content:center;font-size:${fontSize}px;line-height:1;border:${borderW}px solid #ffffff;box-shadow:0 2px 6px rgba(15,23,42,0.34);">${content}</div>`,
+      iconSize: [size, size],
+      iconAnchor: [half, half],
+      popupAnchor: [0, -Math.round(half) - 4],
+    });
+  }
+
+  const size = zoom >= 15 ? 32 : zoom === 14 ? 26 : 20;
+  const fontSize = zoom >= 15 ? 14 : zoom === 14 ? 12 : 10;
+  const borderW = zoom <= 13 ? 2 : 2.5;
+  const half = size / 2;
+
+  return L.divIcon({
+    className: 'custom-jujuy-pin',
+    html: `<div style="width:${size}px;height:${size}px;border-radius:9999px;background:#0284c7;color:#ffffff;display:flex;align-items:center;justify-content:center;font-size:${fontSize}px;line-height:1;border:${borderW}px solid #ffffff;box-shadow:0 3px 8px rgba(0,0,0,0.28);">🚧</div>`,
+    iconSize: [size, size],
+    iconAnchor: [half, size],
+    popupAnchor: [0, -size + 2],
+  });
+}
+
+function getRouteStyleForZoom(zoom = 14, lineColor = '#dc2626') {
+  if (zoom >= 15) {
+    return {
+      haloWeight: 9,
+      lineWeight: 5.5,
+      dashArray: '10, 8',
+      endRadius: 4.5,
+      lineColor,
+    };
+  }
+  if (zoom === 14) {
+    return {
+      haloWeight: 7.5,
+      lineWeight: 4.5,
+      dashArray: '8, 7',
+      endRadius: 4,
+      lineColor,
+    };
+  }
+  return {
+    haloWeight: 6,
+    lineWeight: 3.5,
+    dashArray: '6, 6',
+    endRadius: 3,
+    lineColor,
+  };
+}
+
+function createRouteVertexIcon(orderNumber, color = '#dc2626') {
+  return L.divIcon({
+    className: 'custom-route-vertex',
+    html: `<div style="width:26px;height:26px;border-radius:9999px;background:#ffffff;border:3px solid ${color};color:${color};font-family:'Plus Jakarta Sans',sans-serif;font-size:11px;font-weight:800;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(15,23,42,0.35);cursor:grab;">${orderNumber}</div>`,
+    iconSize: [26, 26],
+    iconAnchor: [13, 13],
+  });
+}
+
 function escapeHtml(str = '') {
   return String(str)
     .replace(/&/g, '&amp;')
@@ -297,16 +374,33 @@ function buildPinPopupHtml(item) {
     </div>`;
   }
 
+  const routePoints =
+    item.type === 'calles' || item.type === 'weather' || item.layer === 'calles'
+      ? sanitizeRoutePoints(item.routePoints)
+      : [];
+  const routeDistanceLabel =
+    routePoints.length >= ROUTE_MIN_POINTS
+      ? formatRouteDistance(estimateRouteLengthMeters(routePoints))
+      : '';
+
   return `<div style="font-family: 'Plus Jakarta Sans', sans-serif; min-width: 175px;">
     <div style="font-size: 10px; font-weight: 800; color: ${badgeColor}; text-transform: uppercase;">${escapeHtml(item.badge)}</div>
     <div style="font-size: 13px; font-weight: 700; color: #151c27; margin-top: 2px;">${escapeHtml(item.title)}</div>
     <div style="font-size: 11px; color: #575e70; margin-top: 4px;">${escapeHtml(item.desc)}</div>
+    ${
+      routePoints.length >= ROUTE_MIN_POINTS
+        ? `<div style="font-size: 11px; font-weight: 800; color: #c2410c; margin-top: 4px;">🚧 Tramo afectado • ${routePoints.length} puntos${
+            routeDistanceLabel ? ` (${escapeHtml(routeDistanceLabel)})` : ''
+          }</div>`
+        : ''
+    }
   </div>`;
 }
 
 export default function JujuyMap({
   selectedZone = 'Centro y Barrios',
   selectedSubzoneCoords = null,
+  selectedRouteBounds = null,
   userGpsCoords = null,
   alerts = [],
   isPlacingPin = false,
@@ -315,14 +409,25 @@ export default function JujuyMap({
   onPinPlaced,
   onCancelPlacing,
   onSelectPin,
+  isDrawingRoute = false,
+  drawingRoutePoints = [],
+  drawingRouteSubType = 'obra',
+  onDrawingRouteChange,
+  onConfirmDrawingRoute,
+  onCancelDrawingRoute,
 }) {
   const mapContainerRef = useRef(null);
   const mapInstanceRef = useRef(null);
+  const routesLayerRef = useRef(null);
+  const routeDraftLayerRef = useRef(null);
   const markersLayerRef = useRef(null);
   const gpsLayerRef = useRef(null);
   const tempMarkerRef = useRef(null);
+  const zoomAdaptiveItemsRef = useRef([]);
   const onPinPlacedRef = useRef(onPinPlaced);
   const onSelectPinRef = useRef(onSelectPin);
+  const drawingRoutePointsRef = useRef(drawingRoutePoints);
+  const onDrawingRouteChangeRef = useRef(onDrawingRouteChange);
 
   useEffect(() => {
     onPinPlacedRef.current = onPinPlaced;
@@ -331,6 +436,14 @@ export default function JujuyMap({
   useEffect(() => {
     onSelectPinRef.current = onSelectPin;
   }, [onSelectPin]);
+
+  useEffect(() => {
+    drawingRoutePointsRef.current = Array.isArray(drawingRoutePoints) ? drawingRoutePoints : [];
+  }, [drawingRoutePoints]);
+
+  useEffect(() => {
+    onDrawingRouteChangeRef.current = onDrawingRouteChange;
+  }, [onDrawingRouteChange]);
 
   // Inicializar mapa Leaflet a pantalla completa al fondo con bloqueo fuera de Jujuy / Palpalá
   useEffect(() => {
@@ -359,8 +472,12 @@ export default function JujuyMap({
       }
     ).addTo(map);
 
+    const routesLayer = L.layerGroup().addTo(map);
+    const routeDraftLayer = L.layerGroup().addTo(map);
     const markersLayer = L.layerGroup().addTo(map);
     const gpsLayer = L.layerGroup().addTo(map);
+    routesLayerRef.current = routesLayer;
+    routeDraftLayerRef.current = routeDraftLayer;
     markersLayerRef.current = markersLayer;
     gpsLayerRef.current = gpsLayer;
     mapInstanceRef.current = map;
@@ -369,8 +486,34 @@ export default function JujuyMap({
       map.invalidateSize();
     }, 150);
 
+    const handleZoomEnd = () => {
+      const currentZoom = map.getZoom();
+      zoomAdaptiveItemsRef.current.forEach((entry) => {
+        if (!entry?.marker) return;
+        entry.marker.setIcon(
+          createCalleZoomIcon({
+            zoom: currentZoom,
+            hasRoute: entry.hasRoute,
+            subType: entry.subType,
+          })
+        );
+        if (entry.hasRoute) {
+          const style = getRouteStyleForZoom(currentZoom, entry.lineColor);
+          entry.haloLine?.setStyle({ weight: style.haloWeight });
+          entry.routeLine?.setStyle({
+            weight: style.lineWeight,
+            dashArray: style.dashArray,
+          });
+          entry.endMarkers?.forEach((endDot) => endDot?.setRadius(style.endRadius));
+        }
+      });
+    };
+
+    map.on('zoomend', handleZoomEnd);
+
     return () => {
       clearTimeout(resizeTimer);
+      map.off('zoomend', handleZoomEnd);
       map.remove();
       mapInstanceRef.current = null;
     };
@@ -395,6 +538,14 @@ export default function JujuyMap({
     if (!map || !selectedSubzoneCoords) return;
     map.flyTo(selectedSubzoneCoords, 15, { duration: 0.65 });
   }, [selectedSubzoneCoords]);
+
+  // Encuadrar un tramo completo al tocar "Ver tramo" en la tarjeta de calles cortadas
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    const points = selectedRouteBounds?.points;
+    if (!map || !Array.isArray(points) || points.length < ROUTE_MIN_POINTS) return;
+    map.fitBounds(L.latLngBounds(points), { padding: [56, 56], maxZoom: 17 });
+  }, [selectedRouteBounds]);
 
   // Mostrar marcador azul pulsante con ubicación GPS real del delivery
   useEffect(() => {
@@ -438,19 +589,84 @@ export default function JujuyMap({
     map.flyTo(pos, 16, { duration: 0.6 });
   }, [userGpsCoords]);
 
-  // Renderizar pines de alertas activas
+  // Renderizar pines y tramos de alertas activas
   useEffect(() => {
     const layer = markersLayerRef.current;
+    const routesLayer = routesLayerRef.current;
     if (!layer) return;
 
     layer.clearLayers();
+    routesLayer?.clearLayers();
+    zoomAdaptiveItemsRef.current = [];
+    const currentZoom = mapInstanceRef.current?.getZoom() ?? 14;
 
     alerts.forEach((a) => {
       if (typeof a.lat !== 'number' || typeof a.lng !== 'number') return;
+
+      const isCalleAlert = a.layer === 'calles' || a.category === 'lluvia';
+      const validRoute = isCalleAlert ? sanitizeRoutePoints(a.routePoints) : [];
+      const hasRoute = validRoute.length >= ROUTE_MIN_POINTS;
+      const lineColor = a.subType === 'obra' ? '#dc2626' : '#ea580c';
+      const routeStyle = getRouteStyleForZoom(currentZoom, lineColor);
+      let haloLine = null;
+      let routeLine = null;
+      const endMarkers = [];
+
+      if (routesLayer && hasRoute) {
+        haloLine = L.polyline(validRoute, {
+          color: '#ffffff',
+          weight: routeStyle.haloWeight,
+          opacity: 0.78,
+          lineCap: 'round',
+          lineJoin: 'round',
+          interactive: false,
+        }).addTo(routesLayer);
+
+        routeLine = L.polyline(validRoute, {
+          color: lineColor,
+          weight: routeStyle.lineWeight,
+          opacity: 0.94,
+          dashArray: routeStyle.dashArray,
+          lineCap: 'round',
+          lineJoin: 'round',
+        }).addTo(routesLayer);
+
+        routeLine.bindPopup(buildPinPopupHtml(a));
+        routeLine.on('click', () => {
+          if (onSelectPinRef.current) {
+            onSelectPinRef.current(a);
+          }
+        });
+
+        const startDot = L.circleMarker(validRoute[0], {
+          radius: routeStyle.endRadius,
+          color: '#ffffff',
+          weight: 2,
+          fillColor: lineColor,
+          fillOpacity: 1,
+          interactive: false,
+        }).addTo(routesLayer);
+
+        const endDot = L.circleMarker(validRoute[validRoute.length - 1], {
+          radius: routeStyle.endRadius,
+          color: '#ffffff',
+          weight: 2,
+          fillColor: lineColor,
+          fillOpacity: 1,
+          interactive: false,
+        }).addTo(routesLayer);
+
+        endMarkers.push(startDot, endDot);
+      }
+
       const pinType = a.mapPinType || a.type || 'critical';
-      const marker = L.marker([a.lat, a.lng], {
-        icon: createPinIcon(pinType, false, a.imageUrl),
-      });
+      const markerCoords = hasRoute
+        ? getRouteMidpoint(validRoute) || [a.lat, a.lng]
+        : [a.lat, a.lng];
+      const markerIcon = isCalleAlert
+        ? createCalleZoomIcon({ zoom: currentZoom, hasRoute, subType: a.subType })
+        : createPinIcon(pinType, false, a.imageUrl);
+      const marker = L.marker(markerCoords, { icon: markerIcon });
 
       marker.bindPopup(buildPinPopupHtml(a));
       marker.on('click', () => {
@@ -460,8 +676,99 @@ export default function JujuyMap({
       });
 
       marker.addTo(layer);
+
+      if (isCalleAlert) {
+        zoomAdaptiveItemsRef.current.push({
+          marker,
+          hasRoute,
+          subType: a.subType,
+          lineColor,
+          haloLine,
+          routeLine,
+          endMarkers,
+        });
+      }
     });
   }, [alerts]);
+
+  // Modo dibujar tramo (2 a 6 puntos) en calles cortadas / obras / badenes
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map || !isDrawingRoute) return;
+
+    const initialPoints = drawingRoutePointsRef.current;
+    if (Array.isArray(initialPoints) && initialPoints.length > 0) {
+      const lastPt = initialPoints[initialPoints.length - 1];
+      if (Array.isArray(lastPt) && typeof lastPt[0] === 'number' && typeof lastPt[1] === 'number') {
+        map.setView(lastPt, Math.max(map.getZoom(), 16));
+      }
+    }
+
+    const handleRouteClick = (e) => {
+      const curr = drawingRoutePointsRef.current || [];
+      if (curr.length >= ROUTE_MAX_POINTS) return;
+      const nextPt = [Number(e.latlng.lat.toFixed(5)), Number(e.latlng.lng.toFixed(5))];
+      const prev = curr[curr.length - 1];
+      if (prev && prev[0] === nextPt[0] && prev[1] === nextPt[1]) return;
+      onDrawingRouteChangeRef.current?.([...curr, nextPt]);
+    };
+
+    map.on('click', handleRouteClick);
+    return () => {
+      map.off('click', handleRouteClick);
+    };
+  }, [isDrawingRoute]);
+
+  useEffect(() => {
+    const draftLayer = routeDraftLayerRef.current;
+    if (!draftLayer) return;
+
+    draftLayer.clearLayers();
+    if (!isDrawingRoute) return;
+
+    const points = Array.isArray(drawingRoutePoints) ? drawingRoutePoints : [];
+    const lineColor = drawingRouteSubType === 'obra' ? '#dc2626' : '#ea580c';
+
+    if (points.length >= ROUTE_MIN_POINTS) {
+      L.polyline(points, {
+        color: '#ffffff',
+        weight: 10,
+        opacity: 0.85,
+        lineCap: 'round',
+        lineJoin: 'round',
+        interactive: false,
+      }).addTo(draftLayer);
+
+      L.polyline(points, {
+        color: lineColor,
+        weight: 6,
+        opacity: 0.95,
+        dashArray: '10, 8',
+        lineCap: 'round',
+        lineJoin: 'round',
+        interactive: false,
+      }).addTo(draftLayer);
+    }
+
+    points.forEach((pt, idx) => {
+      if (!Array.isArray(pt) || typeof pt[0] !== 'number' || typeof pt[1] !== 'number') return;
+      const vertexMarker = L.marker(pt, {
+        draggable: true,
+        icon: createRouteVertexIcon(idx + 1, lineColor),
+      }).addTo(draftLayer);
+
+      vertexMarker.on('dragend', () => {
+        const pos = vertexMarker.getLatLng();
+        const curr = drawingRoutePointsRef.current || [];
+        const updated = curr.map((item, itemIdx) =>
+          itemIdx === idx
+            ? [Number(pos.lat.toFixed(5)), Number(pos.lng.toFixed(5))]
+            : item
+        );
+        onDrawingRouteChangeRef.current?.(updated);
+      });
+    });
+  }, [isDrawingRoute, drawingRoutePoints, drawingRouteSubType]);
 
   // Modo colocar alerta: habilita el pin arrastrable y tocable libremente en el mapa
   useEffect(() => {
@@ -568,7 +875,7 @@ export default function JujuyMap({
       </div>
 
       {/* Botones modestos y sin marco (X cancelar / ✓ confirmar) centrados abajo */}
-      {isPlacingPin && (
+      {isPlacingPin && !isDrawingRoute && (
         <div
           style={{ bottom: `${placingBottomOffset}px` }}
           className="absolute left-1/2 -translate-x-1/2 z-[450] flex items-center gap-6 pointer-events-none animate-in fade-in duration-150"
@@ -607,6 +914,84 @@ export default function JujuyMap({
           </button>
         </div>
       )}
+
+      {/* Modo trazar tramo de calle cortada / obra */}
+      {isDrawingRoute && (() => {
+        const count = Array.isArray(drawingRoutePoints) ? drawingRoutePoints.length : 0;
+        const distLabel =
+          count >= ROUTE_MIN_POINTS
+            ? formatRouteDistance(estimateRouteLengthMeters(drawingRoutePoints))
+            : '';
+        const subtitleText =
+          count < ROUTE_MIN_POINTS
+            ? 'Tocá las esquinas en el mapa (mín. 2 puntos)'
+            : count < ROUTE_MAX_POINTS
+              ? `Tramo ${distLabel || 'listo'} • Tocá otra esquina o confirmá ✓`
+              : `Máximo ${ROUTE_MAX_POINTS} puntos (${distLabel || 'listo'}) • Confirmá ✓ o deshacé`;
+
+        return (
+          <>
+            <div className="absolute top-3 left-3 right-3 z-[450] flex justify-center pointer-events-none">
+              <div className="pointer-events-auto max-w-sm rounded-2xl bg-inverse-surface/95 text-inverse-on-surface px-3.5 py-2 shadow-xl border border-white/15 text-center">
+                <div className="font-label-sm text-[11px] font-extrabold uppercase tracking-wide flex items-center justify-center gap-1.5">
+                  <span className="material-symbols-outlined text-sm text-orange-400">route</span>
+                  <span>
+                    Tramo calle cortada ({count}/{ROUTE_MAX_POINTS})
+                  </span>
+                </div>
+                <p className="font-body-sm text-[11px] text-white/85 mt-0.5">{subtitleText}</p>
+              </div>
+            </div>
+
+            <div
+              style={{ bottom: `${placingBottomOffset}px` }}
+              className="absolute left-3 right-3 z-[450] flex items-center justify-center gap-2 pointer-events-none animate-in fade-in duration-150"
+            >
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onCancelDrawingRoute?.();
+                }}
+                aria-label="Cancelar tramo"
+                title="Cancelar"
+                className="pointer-events-auto h-10 px-3 rounded-full bg-surface-container-lowest/95 text-error font-label-sm text-xs font-extrabold shadow-lg border border-outline-variant/50 flex items-center gap-1 active:scale-95"
+              >
+                <span className="material-symbols-outlined text-base">close</span>
+                <span>Cancelar</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={count === 0}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (count === 0) return;
+                  onDrawingRouteChange?.(drawingRoutePoints.slice(0, -1));
+                }}
+                className="pointer-events-auto h-10 px-3.5 rounded-full bg-inverse-surface/95 text-inverse-on-surface font-label-sm text-xs font-extrabold shadow-lg border border-white/15 flex items-center gap-1 active:scale-95 disabled:opacity-45"
+              >
+                <span className="material-symbols-outlined text-base">undo</span>
+                <span>Deshacer último punto</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={count < ROUTE_MIN_POINTS}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (count < ROUTE_MIN_POINTS) return;
+                  onConfirmDrawingRoute?.();
+                }}
+                className="pointer-events-auto h-10 px-3.5 rounded-full bg-tertiary text-on-tertiary font-label-sm text-xs font-extrabold shadow-lg flex items-center gap-1 active:scale-95 disabled:opacity-45"
+              >
+                <span className="material-symbols-outlined text-base">check</span>
+                <span>Confirmar</span>
+              </button>
+            </div>
+          </>
+        );
+      })()}
     </div>
   );
 }

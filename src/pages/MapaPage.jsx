@@ -24,6 +24,13 @@ import {
   PLACE_REPORT_REASONS,
 } from '../lib/placeMatchUtils';
 import { uploadPlacePhoto, deletePlacePhotoByUrl } from '../lib/placePhotoStorage';
+import {
+  sanitizeRoutePoints,
+  estimateRouteLengthMeters,
+  formatRouteDistance,
+  getRouteMidpoint,
+  ROUTE_MIN_POINTS,
+} from '../lib/routePointsUtils';
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -143,6 +150,11 @@ function getInitialSeeds() {
         zone: 'Centro y Barrios',
         lat: -24.196,
         lng: -65.2918,
+        routePoints: [
+          [-24.196, -65.2918],
+          [-24.1972, -65.2902],
+          [-24.1984, -65.2888],
+        ],
         expiresAt: t + 28 * DAY_MS,
       },
       {
@@ -695,6 +707,10 @@ export default function MapaPage() {
   const [reportDesc, setReportDesc] = useState('');
   const [reportPhone, setReportPhone] = useState('');
   const [reportImage, setReportImage] = useState('');
+  const [reportRoutePoints, setReportRoutePoints] = useState([]);
+  const [isDrawingRoute, setIsDrawingRoute] = useState(false);
+  const [draftRoutePoints, setDraftRoutePoints] = useState([]);
+  const [selectedRouteBounds, setSelectedRouteBounds] = useState(null);
   const [compressingReportImage, setCompressingReportImage] = useState(false);
   const [zoomedPlacePhoto, setZoomedPlacePhoto] = useState(null);
   const [editingPlace, setEditingPlace] = useState(null);
@@ -771,6 +787,8 @@ export default function MapaPage() {
     setReportHours('');
     setReportDesc('');
     setReportPhone('');
+    setReportRoutePoints([]);
+    setDraftRoutePoints([]);
     setMergeTargetItem(null);
   }, [reportImage]);
 
@@ -786,9 +804,30 @@ export default function MapaPage() {
 
   const closeReportModal = useCallback(() => {
     if (savingAlert) return;
+    setIsDrawingRoute(false);
     resetReportModalState(null);
     setIsReportModalOpen(false);
   }, [savingAlert, resetReportModalState]);
+
+  const handleBackToReportCategories = useCallback(() => {
+    clearReportFormFields();
+    setReportLayer(null);
+    setReportSubType(null);
+  }, [clearReportFormFields]);
+
+  const handleReportModalStepBack = useCallback(() => {
+    if (reportLayer === 'calles' && reportSubType) {
+      setReportSubType(null);
+      return;
+    }
+    handleBackToReportCategories();
+  }, [reportLayer, reportSubType, handleBackToReportCategories]);
+
+  const handleCancelDrawingRoute = useCallback(() => {
+    setIsDrawingRoute(false);
+    setDraftRoutePoints([]);
+    setIsReportModalOpen(true);
+  }, []);
 
   const closeEditModal = useCallback(() => {
     if (savingEditPlace) return;
@@ -807,7 +846,13 @@ export default function MapaPage() {
   }, [sendingSos]);
 
   useModalBackHandler(isPlacingPin, handleCancelPlacing);
+  useModalBackHandler(isDrawingRoute, handleCancelDrawingRoute);
   useModalBackHandler(isReportModalOpen, closeReportModal);
+  useModalBackHandler(Boolean(isReportModalOpen && reportLayer), handleBackToReportCategories);
+  useModalBackHandler(
+    Boolean(isReportModalOpen && reportLayer === 'calles' && reportSubType),
+    () => setReportSubType(null)
+  );
   useModalBackHandler(Boolean(isSosModalOpen && canUseCadeteTools), closeSosModal);
   useModalBackHandler(Boolean(zoomedPlacePhoto), () => setZoomedPlacePhoto(null));
   useModalBackHandler(Boolean(editingPlace), closeEditModal);
@@ -890,7 +935,7 @@ export default function MapaPage() {
 
   useEffect(() => {
     setSelectedMapPin(null);
-  }, [activeLayer, isPlacingPin]);
+  }, [activeLayer, isPlacingPin, isDrawingRoute]);
 
   const saveLocalOverride = useCallback((id, patch) => {
     setLocalExtrasById((prev) => {
@@ -950,6 +995,7 @@ export default function MapaPage() {
 
   // Gestos del Bottom Sheet
   const handleSheetPointerStart = (clientY) => {
+    if (isPlacingPin || isDrawingRoute) return;
     sheetDragRef.current = {
       active: true,
       startY: clientY,
@@ -1080,6 +1126,7 @@ export default function MapaPage() {
         accuracy: typeof parsed.accuracy === 'number' ? parsed.accuracy : null,
         helpers: Array.isArray(parsed.helpers) ? parsed.helpers : [],
         extraText: parsed.extraText,
+        routePoints: row.category === 'lluvia' ? sanitizeRoutePoints(parsed.routePoints) : [],
         createdAtMs: createdMs,
         isFromDb: true,
       };
@@ -1522,6 +1569,36 @@ export default function MapaPage() {
     setIsReportModalOpen(true);
   };
 
+  const handleStartDrawingRoute = () => {
+    const seed =
+      reportRoutePoints.length >= ROUTE_MIN_POINTS
+        ? [...reportRoutePoints]
+        : pickedCoords && typeof pickedCoords.lat === 'number' && typeof pickedCoords.lng === 'number'
+          ? [[Number(pickedCoords.lat.toFixed(5)), Number(pickedCoords.lng.toFixed(5))]]
+          : [];
+    setDraftRoutePoints(seed);
+    setIsReportModalOpen(false);
+    setSheetHeightPx(SHEET_COLLAPSED_PX);
+    setIsWeatherExpanded(false);
+    setIsDrawingRoute(true);
+  };
+
+  const handleConfirmDrawingRoute = () => {
+    const cleaned = sanitizeRoutePoints(draftRoutePoints);
+    if (cleaned.length < ROUTE_MIN_POINTS) {
+      showToast('Marcá al menos 2 puntos para trazar un tramo.');
+      return;
+    }
+    const mid = getRouteMidpoint(cleaned) || cleaned[0];
+    setReportRoutePoints(cleaned);
+    setPickedCoords({ lat: mid[0], lng: mid[1] });
+    setIsDrawingRoute(false);
+    setDraftRoutePoints([]);
+    setIsReportModalOpen(true);
+    const distLabel = formatRouteDistance(estimateRouteLengthMeters(cleaned));
+    showToast(`🛣️ Tramo marcado (${cleaned.length} puntos${distLabel ? `, ${distLabel}` : ''}).`);
+  };
+
   const handlePickPlaceImage = async (e, currentUrl, onImageReady, setBusy) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -1739,11 +1816,16 @@ export default function MapaPage() {
     const vehicle = canUseCadeteTools ? profile?.vehicle || 'Moto' : 'Ciudadano';
     const defaultCoords =
       selectedSubzoneCoords || JUJUY_ZONES_COORDS[selectedZone] || [-24.1858, -65.2995];
-    const finalLat = pickedCoords?.lat ?? defaultCoords[0];
-    const finalLng = pickedCoords?.lng ?? defaultCoords[1];
-    const resolvedZone = pickedCoords
-      ? detectNearestMacroZone(finalLat, finalLng)
-      : selectedZone;
+    const validRoutePoints =
+      reportLayer === 'calles' ? sanitizeRoutePoints(reportRoutePoints) : [];
+    const routeMid =
+      validRoutePoints.length >= ROUTE_MIN_POINTS ? getRouteMidpoint(validRoutePoints) : null;
+    const finalLat = routeMid ? routeMid[0] : pickedCoords?.lat ?? defaultCoords[0];
+    const finalLng = routeMid ? routeMid[1] : pickedCoords?.lng ?? defaultCoords[1];
+    const resolvedZone =
+      pickedCoords || validRoutePoints.length >= ROUTE_MIN_POINTS
+        ? detectNearestMacroZone(finalLat, finalLng)
+        : selectedZone;
 
     const cleanDesc = reportDesc.trim().slice(0, 1000);
     const cleanAddress = reportAddress.trim().slice(0, 200);
@@ -1876,11 +1958,21 @@ export default function MapaPage() {
         if (reportSubType === 'obra') {
           badge = '🚧 Calle Rota / Obra • 30 días';
           expiresAt = Date.now() + TTL_BY_SUBTYPE.obra;
-          extraObj = { subType: 'obra', expiresAt, dismissVotes: 0 };
+          extraObj = {
+            subType: 'obra',
+            expiresAt,
+            dismissVotes: 0,
+            ...(validRoutePoints.length >= ROUTE_MIN_POINTS ? { routePoints: validRoutePoints } : {}),
+          };
         } else {
           badge = '🌊 Badén / Lluvia • 5 horas';
           expiresAt = Date.now() + TTL_BY_SUBTYPE.lluvia;
-          extraObj = { subType: 'lluvia', expiresAt, dismissVotes: 0 };
+          extraObj = {
+            subType: 'lluvia',
+            expiresAt,
+            dismissVotes: 0,
+            ...(validRoutePoints.length >= ROUTE_MIN_POINTS ? { routePoints: validRoutePoints } : {}),
+          };
         }
       }
 
@@ -1941,6 +2033,8 @@ export default function MapaPage() {
       setActiveLayer(reportLayer);
       setPickedCoords(null);
       setReportImage('');
+      setReportRoutePoints([]);
+      setDraftRoutePoints([]);
       setReportTab(null);
       setReportLayer(null);
       setReportSubType(null);
@@ -2733,6 +2827,13 @@ export default function MapaPage() {
   };
 
   const handleFocusOnMap = (item) => {
+    const validRoute =
+      item.layer === 'calles' ? sanitizeRoutePoints(item.routePoints) : [];
+    if (validRoute.length >= ROUTE_MIN_POINTS) {
+      setSelectedRouteBounds({ points: validRoute, ts: Date.now() });
+      setSheetHeightPx(SHEET_COLLAPSED_PX);
+      return;
+    }
     if (typeof item.lat === 'number' && typeof item.lng === 'number') {
       setSelectedSubzoneCoords([item.lat, item.lng]);
       setSheetHeightPx(SHEET_COLLAPSED_PX);
@@ -2740,6 +2841,7 @@ export default function MapaPage() {
   };
 
   const isSheetCollapsed = sheetHeightPx <= SHEET_COLLAPSED_PX + 24;
+  const isMapInteractiveMode = isPlacingPin || isDrawingRoute;
 
   // Botones de capa separados según rol
   const layerButtons = [
@@ -2774,6 +2876,7 @@ export default function MapaPage() {
         <JujuyMap
           selectedZone={selectedZone}
           selectedSubzoneCoords={selectedSubzoneCoords}
+          selectedRouteBounds={selectedRouteBounds}
           userGpsCoords={sosCoords}
           alerts={activeLayerItems}
           isPlacingPin={isPlacingPin}
@@ -2789,7 +2892,7 @@ export default function MapaPage() {
           onCancelPlacing={handleCancelPlacing}
           onSelectPin={(item) => {
             if (
-              !isPlacingPin &&
+              !isMapInteractiveMode &&
               (item.layer === 'negocios' || item.layer === 'clientes' || item.layer === 'gomerias')
             ) {
               setSelectedMapPin(item);
@@ -2797,6 +2900,12 @@ export default function MapaPage() {
               setSelectedMapPin(null);
             }
           }}
+          isDrawingRoute={isDrawingRoute}
+          drawingRoutePoints={draftRoutePoints}
+          drawingRouteSubType={reportSubType || 'obra'}
+          onDrawingRouteChange={setDraftRoutePoints}
+          onConfirmDrawingRoute={handleConfirmDrawingRoute}
+          onCancelDrawingRoute={handleCancelDrawingRoute}
         />
       </div>
 
@@ -2829,7 +2938,7 @@ export default function MapaPage() {
           </button>
         )}
 
-        {!isPlacingPin && (
+        {!isMapInteractiveMode && (
           <>
             {/* Selector Compacto de 3 Zonas */}
             <div className="pointer-events-auto relative overflow-hidden rounded-2xl bg-primary-container/95 backdrop-blur-md text-on-primary-container p-2.5 shadow-lg border border-white/15">
@@ -3006,7 +3115,7 @@ export default function MapaPage() {
       </div>
 
       {/* ATAJO RÁPIDO AL TOCAR UN PIN PERMANENTE */}
-      {selectedMapPin && !isPlacingPin && !isReportModalOpen && sheetHeightPx <= 240 && (
+      {selectedMapPin && !isMapInteractiveMode && !isReportModalOpen && sheetHeightPx <= 240 && (
         <div
           style={{ bottom: `${Math.min(sheetHeightPx + 66, 284)}px` }}
           className="absolute left-3 right-3 z-20 flex justify-center pointer-events-none"
@@ -3066,8 +3175,8 @@ export default function MapaPage() {
         </div>
       )}
 
-      {/* 3. BOTONES FLOTANTES SOBRE EL MAPA: Refresh | Agregar Alerta (ocultos al ubicar pin) */}
-      {!isPlacingPin && (
+      {/* 3. BOTONES FLOTANTES SOBRE EL MAPA: Refresh | Agregar Alerta (ocultos al ubicar pin o trazar tramo) */}
+      {!isMapInteractiveMode && (
         <div
           style={{ bottom: `${Math.min(sheetHeightPx + 12, 230)}px` }}
           className="absolute left-3 right-3 z-20 flex items-center justify-between gap-2 pointer-events-none transition-[bottom] duration-150"
@@ -3102,9 +3211,9 @@ export default function MapaPage() {
 
       {/* 4. BARRA / CAJÓN INFERIOR DESLIZABLE POR CAPAS SEPARADAS */}
       <section
+        aria-disabled={isMapInteractiveMode}
         style={{ height: `${sheetHeightPx}px` }}
-        className={`absolute left-0 right-0 bottom-0 z-30 bg-surface-container-lowest rounded-t-3xl shadow-[0_-8px_30px_rgba(21,28,39,0.18)] border-t border-surface-container flex flex-col overflow-hidden ${isDraggingSheet ? '' : 'transition-[height] duration-200 ease-out'
-          }`}
+        className={`absolute left-0 right-0 bottom-0 z-30 bg-surface-container-lowest rounded-t-3xl shadow-[0_-8px_30px_rgba(21,28,39,0.18)] border-t border-surface-container flex flex-col overflow-hidden ${isDraggingSheet ? '' : 'transition-[height] duration-200 ease-out'} ${isMapInteractiveMode ? 'opacity-60 pointer-events-none select-none' : ''}`}
       >
         {/* Cabecera Arrastrable */}
         <div
@@ -3116,7 +3225,9 @@ export default function MapaPage() {
           }}
           onTouchEnd={handleSheetPointerEnd}
           onMouseDown={(e) => handleSheetPointerStart(e.clientY)}
-          className="pt-2 pb-1.5 px-4 cursor-grab active:cursor-grabbing touch-none flex-shrink-0 bg-surface-container-lowest"
+          className={`pt-2 pb-1.5 px-4 touch-none flex-shrink-0 bg-surface-container-lowest ${
+            isMapInteractiveMode ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'
+          }`}
         >
           <div className="w-11 h-1.5 rounded-full bg-secondary/30 mx-auto mb-1.5" />
           <div className="flex items-center justify-between">
@@ -3128,13 +3239,21 @@ export default function MapaPage() {
             </div>
             <button
               type="button"
+              disabled={isMapInteractiveMode}
               onClick={(e) => {
                 e.stopPropagation();
+                if (isMapInteractiveMode) return;
                 setSheetHeightPx(isSheetCollapsed ? getHalfSheetHeight() : SHEET_COLLAPSED_PX);
               }}
-              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-surface-container text-secondary font-label-sm text-[11px] font-bold active:scale-95"
+              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-surface-container text-secondary font-label-sm text-[11px] font-bold active:scale-95 disabled:opacity-70"
             >
-              <span>{isSheetCollapsed ? 'Subir barra ↑' : 'Bajar barra ↓'}</span>
+              <span>
+                {isMapInteractiveMode
+                  ? '🔒 Bloqueada'
+                  : isSheetCollapsed
+                    ? 'Subir barra ↑'
+                    : 'Bajar barra ↓'}
+              </span>
             </button>
           </div>
         </div>
@@ -3148,10 +3267,12 @@ export default function MapaPage() {
               <button
                 key={btn.id}
                 type="button"
+                disabled={isMapInteractiveMode}
                 onClick={() => {
+                  if (isMapInteractiveMode) return;
                   setActiveLayer(btn.id);
                 }}
-                className={`px-3 py-1.5 rounded-full font-label-sm text-label-sm shadow-xs flex-shrink-0 flex items-center gap-1.5 transition-all ${isActive
+                className={`px-3 py-1.5 rounded-full font-label-sm text-label-sm shadow-xs flex-shrink-0 flex items-center gap-1.5 transition-all disabled:opacity-70 ${isActive
                     ? btn.id === 'gomerias'
                       ? 'bg-tertiary text-on-tertiary font-extrabold'
                       : btn.id === 'negocios'
@@ -3243,14 +3364,23 @@ export default function MapaPage() {
                   </span>
 
                   <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handleFocusOnMap(item)}
-                      className="text-primary font-label-sm text-label-sm font-bold flex items-center gap-0.5 hover:underline"
-                    >
-                      <span className="material-symbols-outlined text-sm">pin_drop</span>
-                      Ver pin
-                    </button>
+                    {(() => {
+                      const hasRoute =
+                        item.layer === 'calles' &&
+                        sanitizeRoutePoints(item.routePoints).length >= ROUTE_MIN_POINTS;
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => handleFocusOnMap(item)}
+                          className="text-primary font-label-sm text-label-sm font-bold flex items-center gap-0.5 hover:underline"
+                        >
+                          <span className="material-symbols-outlined text-sm">
+                            {hasRoute ? 'route' : 'pin_drop'}
+                          </span>
+                          {hasRoute ? 'Ver tramo' : 'Ver pin'}
+                        </button>
+                      );
+                    })()}
 
                     {/* Vigencia automática visible */}
                     {!item.isPermanent && item.expiresAt && (
@@ -3351,6 +3481,20 @@ export default function MapaPage() {
                   {item.desc && (
                     <p className="font-body-sm text-body-sm text-secondary mt-0.5">{item.desc}</p>
                   )}
+                  {item.layer === 'calles' &&
+                    (() => {
+                      const validRoute = sanitizeRoutePoints(item.routePoints);
+                      if (validRoute.length < ROUTE_MIN_POINTS) return null;
+                      const distLabel = formatRouteDistance(estimateRouteLengthMeters(validRoute));
+                      return (
+                        <div className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-orange-50 text-orange-800 border border-orange-200 font-label-sm text-[10px] font-extrabold">
+                          <span>
+                            🚧 Tramo marcado • {validRoute.length} puntos
+                            {distLabel ? ` (${distLabel})` : ''}
+                          </span>
+                        </div>
+                      );
+                    })()}
                 </div>
 
                 {/* VISTA ESPECIAL CAPA 3: GOMERÍAS ESTABLES */}
@@ -3819,10 +3963,25 @@ export default function MapaPage() {
 
         const showRutaPanel = canUseCadeteTools ? reportTab === 'ruta' : true;
         const showTrabajoPanel = canUseCadeteTools && reportTab === 'trabajo';
+        const isChoosingCalleSubType = reportLayer === 'calles' && !reportSubType;
         const isFormReady = Boolean(
           reportLayer &&
             (reportLayer !== 'calles' || reportSubType === 'obra' || reportSubType === 'lluvia')
         );
+        const selectedReportSummary =
+          reportLayer === 'controles'
+            ? { icon: 'shield', label: 'Control de Policía', accentClass: 'bg-[#AC001E] text-white' }
+            : reportLayer === 'calles'
+              ? reportSubType === 'lluvia'
+                ? { icon: 'water_drop', label: 'Lluvia / Badén (5 horas)', accentClass: 'bg-[#005A7D] text-white' }
+                : { icon: 'construction', label: 'Calle Rota / Obra (30 días)', accentClass: 'bg-[#AC001E] text-white' }
+              : reportLayer === 'gomerias'
+                ? { icon: 'tire_repair', label: 'Repuestera o Gomería', accentClass: 'bg-[#AC001E] text-white' }
+                : reportLayer === 'negocios'
+                  ? { icon: 'storefront', label: 'Registrar Negocio', accentClass: 'bg-[#005A7D] text-white' }
+                  : reportLayer === 'clientes'
+                    ? { icon: 'history', label: 'Cliente Conflictivo', accentClass: 'bg-[#005A7D] text-white' }
+                    : null;
         const isPermanentReportLayer =
           reportLayer === 'gomerias' || reportLayer === 'negocios' || reportLayer === 'clientes';
         const isPlaceWithHistory = reportLayer === 'negocios' || reportLayer === 'clientes';
@@ -3864,12 +4023,26 @@ export default function MapaPage() {
             >
               {/* Header */}
               <header className="flex items-center justify-between gap-2">
-                <h1
-                  id="sheet-title"
-                  className="text-[22px] leading-[28px] tracking-[-0.25px] font-extrabold text-on-surface"
-                >
-                  Agregar Punto al Mapa
-                </h1>
+                <div className="flex items-center gap-2 min-w-0">
+                  {Boolean(reportLayer) && (
+                    <button
+                      type="button"
+                      onClick={handleReportModalStepBack}
+                      aria-label="Volver al paso anterior"
+                      className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-surface-container text-on-surface hover:bg-surface-container-high transition-colors shrink-0"
+                    >
+                      <span className="material-symbols-outlined text-xl" aria-hidden="true">
+                        arrow_back
+                      </span>
+                    </button>
+                  )}
+                  <h1
+                    id="sheet-title"
+                    className="text-[20px] leading-[26px] tracking-[-0.25px] font-extrabold text-on-surface truncate"
+                  >
+                    {isChoosingCalleSubType ? 'Calle Rota o Evento' : 'Agregar Punto al Mapa'}
+                  </h1>
+                </div>
                 <button
                   type="button"
                   onClick={closeReportModal}
@@ -3882,184 +4055,188 @@ export default function MapaPage() {
                 </button>
               </header>
 
-              {/* Pestañas principales: En Ruta vs Trabajo Delivery */}
-              <div className="flex flex-col gap-2.5">
-                {canUseCadeteTools && (
-                  <div
-                    role="tablist"
-                    aria-label="Tipo de punto"
-                    className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-surface-container"
-                  >
-                    <button
-                      role="tab"
-                      type="button"
-                      aria-selected={reportTab === 'ruta'}
-                      onClick={() => {
-                        if (reportTab !== 'ruta') resetReportModalState('ruta');
-                      }}
-                      className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 font-label-md text-label-md transition-colors ${
-                        reportTab === 'ruta'
-                          ? 'bg-[#1E293B] text-white shadow-sm'
-                          : 'bg-surface-container-lowest/70 text-secondary hover:text-on-surface'
-                      }`}
+              {/* Paso 1: Elegir categoría / tipo de punto */}
+              {!reportLayer && (
+                <div className="flex flex-col gap-2.5">
+                  {canUseCadeteTools && (
+                    <div
+                      role="tablist"
+                      aria-label="Tipo de punto"
+                      className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-surface-container"
                     >
-                      <span className="material-symbols-outlined text-base shrink-0" aria-hidden="true">
-                        two_wheeler
-                      </span>
-                      <span>En Ruta</span>
-                    </button>
-                    <button
-                      role="tab"
-                      type="button"
-                      aria-selected={reportTab === 'trabajo'}
-                      onClick={() => {
-                        if (reportTab !== 'trabajo') resetReportModalState('trabajo');
-                      }}
-                      className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 font-label-md text-label-md transition-colors ${
-                        reportTab === 'trabajo'
-                          ? 'bg-[#1E293B] text-white shadow-sm'
-                          : 'bg-surface-container-lowest/70 text-secondary hover:text-on-surface'
-                      }`}
-                    >
-                      <span className="material-symbols-outlined text-base shrink-0" aria-hidden="true">
-                        local_shipping
-                      </span>
-                      <span>Trabajo Delivery</span>
-                    </button>
-                  </div>
-                )}
+                      <button
+                        role="tab"
+                        type="button"
+                        aria-selected={reportTab === 'ruta'}
+                        onClick={() => {
+                          if (reportTab !== 'ruta') resetReportModalState('ruta');
+                        }}
+                        className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 font-label-md text-label-md transition-colors ${
+                          reportTab === 'ruta'
+                            ? 'bg-[#1E293B] text-white shadow-sm'
+                            : 'bg-surface-container-lowest/70 text-secondary hover:text-on-surface'
+                        }`}
+                      >
+                        <span className="material-symbols-outlined text-base shrink-0" aria-hidden="true">
+                          two_wheeler
+                        </span>
+                        <span>En Ruta</span>
+                      </button>
+                      <button
+                        role="tab"
+                        type="button"
+                        aria-selected={reportTab === 'trabajo'}
+                        onClick={() => {
+                          if (reportTab !== 'trabajo') resetReportModalState('trabajo');
+                        }}
+                        className={`inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 px-2 font-label-md text-label-md transition-colors ${
+                          reportTab === 'trabajo'
+                            ? 'bg-[#1E293B] text-white shadow-sm'
+                            : 'bg-surface-container-lowest/70 text-secondary hover:text-on-surface'
+                        }`}
+                      >
+                        <span className="material-symbols-outlined text-base shrink-0" aria-hidden="true">
+                          local_shipping
+                        </span>
+                        <span>Trabajo Delivery</span>
+                      </button>
+                    </div>
+                  )}
 
-                {/* Panel 1: En Ruta */}
-                {showRutaPanel && (
-                  <div role="tabpanel" className="flex flex-col gap-2">
-                    {rutaOptions.map((opt) => (
-                      <React.Fragment key={opt.key}>
+                  {/* Panel 1: En Ruta */}
+                  {showRutaPanel && (
+                    <div role="tabpanel" className="flex flex-col gap-2">
+                      {rutaOptions.map((opt) => (
                         <button
+                          key={opt.key}
                           type="button"
                           onClick={opt.onSelect}
-                          className={`w-full text-left flex items-center gap-3 rounded-2xl p-3 transition-colors ${
-                            opt.active
-                              ? 'bg-[#AC001E] text-white shadow-sm'
-                              : 'bg-surface-container-lowest text-on-surface border border-outline-variant/60 hover:border-primary'
-                          }`}
+                          className="w-full text-left flex items-center gap-3 rounded-2xl p-3 transition-colors bg-surface-container-lowest text-on-surface border border-outline-variant/60 hover:border-primary"
                         >
-                          <span
-                            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                              opt.active ? 'bg-white/15 text-white' : 'bg-surface-container text-primary'
-                            }`}
-                          >
+                          <span className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 bg-surface-container text-primary">
                             <span className="material-symbols-outlined text-xl" aria-hidden="true">
                               {opt.icon}
                             </span>
                           </span>
                           <div className="flex-1 min-w-0">
-                            <span
-                              className={`font-label-lg text-label-lg block ${
-                                opt.active ? 'text-white' : 'text-on-surface'
-                              }`}
-                            >
+                            <span className="font-label-lg text-label-lg block text-on-surface">
                               {opt.title}
                             </span>
-                            <p
-                              className={`font-body-sm text-body-sm ${
-                                opt.active ? 'text-white/90' : 'text-secondary'
-                              }`}
-                            >
+                            <p className="font-body-sm text-body-sm text-secondary">
                               {opt.desc}
                             </p>
                           </div>
                         </button>
+                      ))}
+                    </div>
+                  )}
 
-                        {opt.key === 'calles' && reportLayer === 'calles' && (
-                          <div className="grid grid-cols-2 gap-1.5 px-1">
-                            <button
-                              type="button"
-                              onClick={() => applyPresetByLayer('calles_obra')}
-                              className={`py-1.5 px-2.5 rounded-full font-label-sm text-[11px] font-bold transition-colors ${
-                                reportSubType === 'obra'
-                                  ? 'bg-[#1E293B] text-white'
-                                  : 'bg-surface-container text-secondary hover:text-on-surface'
-                              }`}
-                            >
-                              Obra / Bache
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => applyPresetByLayer('calles_lluvia')}
-                              className={`py-1.5 px-2.5 rounded-full font-label-sm text-[11px] font-bold transition-colors ${
-                                reportSubType === 'lluvia'
-                                  ? 'bg-[#005A7D] text-white'
-                                  : 'bg-surface-container text-secondary hover:text-on-surface'
-                              }`}
-                            >
-                              Lluvia / Badén
-                            </button>
-                          </div>
-                        )}
-                      </React.Fragment>
-                    ))}
-                  </div>
-                )}
-
-                {/* Panel 2: Trabajo Delivery */}
-                {showTrabajoPanel && (
-                  <div role="tabpanel" className="flex flex-col gap-2">
-                    {trabajoOptions.map((opt) => (
-                      <button
-                        key={opt.key}
-                        type="button"
-                        onClick={opt.onSelect}
-                        className={`w-full text-left flex items-center gap-3 rounded-2xl p-3 transition-colors ${
-                          opt.active
-                            ? 'bg-[#005A7D] text-white shadow-sm'
-                            : 'bg-surface-container-lowest text-on-surface border border-outline-variant/60 hover:border-[#005A7D]'
-                        }`}
-                      >
-                        <span
-                          className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                            opt.active ? 'bg-white/15 text-white' : 'bg-[#E0F2FE] text-[#005A7D]'
-                          }`}
+                  {/* Panel 2: Trabajo Delivery */}
+                  {showTrabajoPanel && (
+                    <div role="tabpanel" className="flex flex-col gap-2">
+                      {trabajoOptions.map((opt) => (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          onClick={opt.onSelect}
+                          className="w-full text-left flex items-center gap-3 rounded-2xl p-3 transition-colors bg-surface-container-lowest text-on-surface border border-outline-variant/60 hover:border-[#005A7D]"
                         >
-                          <span className="material-symbols-outlined text-xl" aria-hidden="true">
-                            {opt.icon}
+                          <span className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 bg-[#E0F2FE] text-[#005A7D]">
+                            <span className="material-symbols-outlined text-xl" aria-hidden="true">
+                              {opt.icon}
+                            </span>
                           </span>
-                        </span>
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center justify-between gap-2">
-                            <span
-                              className={`font-label-lg text-label-lg ${
-                                opt.active ? 'text-white' : 'text-on-surface'
-                              }`}
-                            >
-                              {opt.title}
-                            </span>
-                            <span
-                              className={`font-label-sm text-[11px] font-semibold px-2 py-0.5 rounded-full shrink-0 ${
-                                opt.active
-                                  ? 'bg-white/20 text-white'
-                                  : 'bg-surface-container text-secondary'
-                              }`}
-                            >
-                              {opt.badge}
-                            </span>
+                          <div className="flex-1 min-w-0">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-label-lg text-label-lg text-on-surface">
+                                {opt.title}
+                              </span>
+                              <span className="font-label-sm text-[11px] font-semibold px-2 py-0.5 rounded-full shrink-0 bg-surface-container text-secondary">
+                                {opt.badge}
+                              </span>
+                            </div>
+                            <p className="font-body-sm text-body-sm text-secondary">
+                              {opt.desc}
+                            </p>
                           </div>
-                          <p
-                            className={`font-body-sm text-body-sm ${
-                              opt.active ? 'text-white/90' : 'text-secondary'
-                            }`}
-                          >
-                            {opt.desc}
-                          </p>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
-              {/* Detector de duplicados y fusión en historial existente + Formulario */}
+              {/* Sub-paso 1b: Si eligió Calle Rota o Evento, solo muestra Obra vs Lluvia */}
+              {isChoosingCalleSubType && (
+                <div className="flex flex-col gap-2">
+                  <p className="font-body-sm text-body-sm text-secondary">
+                    Elegí qué querés reportar en esta calle:
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => applyPresetByLayer('calles_obra')}
+                    className="w-full text-left flex items-center gap-3 rounded-2xl p-3.5 transition-colors bg-surface-container-lowest text-on-surface border border-outline-variant/60 hover:border-primary"
+                  >
+                    <span className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 bg-red-50 text-[#AC001E]">
+                      <span className="material-symbols-outlined text-xl" aria-hidden="true">
+                        construction
+                      </span>
+                    </span>
+                    <div className="flex-1 min-w-0">
+                      <span className="font-label-lg text-label-lg block text-on-surface">
+                        Obra / Bache / Corte
+                      </span>
+                      <p className="font-body-sm text-body-sm text-secondary">
+                        Dura 30 días • Podés pintar el tramo en el mapa
+                      </p>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyPresetByLayer('calles_lluvia')}
+                    className="w-full text-left flex items-center gap-3 rounded-2xl p-3.5 transition-colors bg-surface-container-lowest text-on-surface border border-outline-variant/60 hover:border-[#005A7D]"
+                  >
+                    <span className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 bg-[#E0F2FE] text-[#005A7D]">
+                      <span className="material-symbols-outlined text-xl" aria-hidden="true">
+                        water_drop
+                      </span>
+                    </span>
+                    <div className="flex-1 min-w-0">
+                      <span className="font-label-lg text-label-lg block text-on-surface">
+                        Lluvia / Badén
+                      </span>
+                      <p className="font-body-sm text-body-sm text-secondary">
+                        Dura 5 horas • Agua acumulada, barro o anegamiento
+                      </p>
+                    </div>
+                  </button>
+                </div>
+              )}
+
+              {/* Paso 2: Cápsula compacta con la selección + Formulario limpio */}
               {isFormReady && (
                 <>
+                  {selectedReportSummary && (
+                    <div
+                      className={`rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2 shadow-sm ${selectedReportSummary.accentClass}`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="material-symbols-outlined text-lg shrink-0" aria-hidden="true">
+                          {selectedReportSummary.icon}
+                        </span>
+                        <span className="font-label-md text-label-md font-extrabold truncate">
+                          {selectedReportSummary.label}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleBackToReportCategories}
+                        className="px-2.5 py-1 rounded-full bg-white/20 hover:bg-white/30 text-white font-label-sm text-[11px] font-extrabold shrink-0 transition-colors"
+                      >
+                        Cambiar
+                      </button>
+                    </div>
+                  )}
                   {isPermanentReportLayer && mergeTargetItem && (
                     <div className="rounded-xl bg-[#E0F2FE] border border-[#005A7D]/30 p-3 flex flex-col gap-2">
                       <div className="flex items-start justify-between gap-2">
@@ -4284,6 +4461,59 @@ export default function MapaPage() {
                         className="w-full rounded-xl bg-surface-container border border-outline-variant/60 px-3.5 py-2.5 font-body-md text-body-md text-on-surface placeholder:text-secondary/70 focus:border-primary focus:ring-1 focus:ring-primary focus:outline-none resize-none"
                       />
                     </label>
+
+                    {!mergeTargetItem &&
+                      reportLayer === 'calles' &&
+                      (reportSubType === 'obra' || reportSubType === 'lluvia') && (
+                        <div className="rounded-xl border border-orange-300/70 bg-orange-50/75 p-2.5 flex flex-col gap-1.5">
+                          <span className="font-label-sm text-[11px] font-extrabold text-orange-950 flex items-center gap-1">
+                            <span className="material-symbols-outlined text-sm text-orange-600">
+                              route
+                            </span>
+                            <span>Tramo en el mapa (opcional)</span>
+                          </span>
+                          {reportRoutePoints.length >= ROUTE_MIN_POINTS ? (
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <span className="font-body-sm text-[11px] font-bold text-orange-900">
+                                Tramo pintado: {reportRoutePoints.length} puntos (
+                                {formatRouteDistance(estimateRouteLengthMeters(reportRoutePoints))})
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={handleStartDrawingRoute}
+                                  className="px-2.5 py-1 rounded-full bg-orange-600 text-white font-label-sm text-[11px] font-bold active:scale-95"
+                                >
+                                  Editar tramo
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setReportRoutePoints([])}
+                                  className="px-2.5 py-1 rounded-full bg-white text-secondary border border-outline-variant/60 font-label-sm text-[11px] font-bold hover:text-error"
+                                >
+                                  Quitar
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={handleStartDrawingRoute}
+                              className="w-full rounded-xl border border-dashed border-orange-500/70 bg-white/90 px-3 py-2 text-left hover:bg-orange-50 transition-colors active:scale-[0.99]"
+                            >
+                              <div className="flex items-center gap-1.5 font-label-md text-[12px] font-extrabold text-orange-900">
+                                <span className="material-symbols-outlined text-base text-orange-600">
+                                  route
+                                </span>
+                                <span>Pintar tramo de calle cortada (opcional)</span>
+                              </div>
+                              <p className="font-body-sm text-[10px] text-orange-800/85 mt-0.5">
+                                Marcá de 2 a 6 esquinas en el mapa (tu pin ya es el punto 1)
+                              </p>
+                            </button>
+                          )}
+                        </div>
+                      )}
 
                     <button
                       id="btn-confirm-report"

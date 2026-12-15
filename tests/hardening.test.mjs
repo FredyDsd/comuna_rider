@@ -40,6 +40,13 @@ import {
   markGateVerified,
 } from '../src/lib/welcomeGateUtils.js';
 import { verifyTurnstileToken } from '../api/verify-turnstile.js';
+import {
+  normalizeRoutePoint,
+  sanitizeRoutePoints,
+  estimateRouteLengthMeters,
+  formatRouteDistance,
+  getRouteMidpoint,
+} from '../src/lib/routePointsUtils.js';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const readRepoFile = (relPath) => fs.readFileSync(path.join(ROOT_DIR, relPath), 'utf8');
@@ -627,6 +634,72 @@ test('public/sw.js: maneja notificationclick para abrir o enfocar la app', () =>
   const swSrc = readRepoFile('public/sw.js');
   assert.match(swSrc, /addEventListener\(\s*['"]notificationclick['"]/);
   assert.match(swSrc, /clients\s*\.matchAll/);
+});
+
+test('routePointsUtils y mapa: valida tramos de 2 a 6 puntos en Jujuy y persistencia en alerts.extra', () => {
+  assert.equal(normalizeRoutePoint([-24.1858123, -65.2995123])[0], -24.18581);
+  assert.equal(normalizeRoutePoint({ lat: -24.19, lng: -65.3 })[1], -65.3);
+  assert.equal(normalizeRoutePoint([0, 0]), null);
+  assert.equal(normalizeRoutePoint(['abc', -65.3]), null);
+
+  // Rechaza < 2 puntos o duplicados consecutivos equivalentes
+  assert.deepEqual(sanitizeRoutePoints([]), []);
+  assert.deepEqual(sanitizeRoutePoints([[-24.1858, -65.2995]]), []);
+  assert.deepEqual(
+    sanitizeRoutePoints([
+      [-24.1858, -65.2995],
+      [-24.1858, -65.2995],
+    ]),
+    []
+  );
+
+  // Filtra puntos fuera de Jujuy, deduplica consecutivos y recorta a máx 6 puntos
+  const sanitized = sanitizeRoutePoints([
+    [-24.1858, -65.2995],
+    [-24.1858, -65.2995],
+    [10, 10],
+    [-24.187, -65.298],
+    [-24.188, -65.296],
+    [-24.189, -65.295],
+    [-24.19, -65.294],
+    [-24.191, -65.293],
+    [-24.192, -65.292],
+  ]);
+  assert.equal(sanitized.length, 6);
+  assert.deepEqual(sanitized[0], [-24.1858, -65.2995]);
+  assert.deepEqual(sanitized[5], [-24.191, -65.293]);
+
+  const meters = estimateRouteLengthMeters([
+    [-24.1858, -65.2995],
+    [-24.1878, -65.2995],
+  ]);
+  assert.ok(meters > 180 && meters < 260);
+  assert.equal(formatRouteDistance(meters), `~${meters} m`);
+  assert.equal(formatRouteDistance(1460), '~1.5 km');
+  assert.equal(formatRouteDistance(0), '');
+
+  assert.equal(getRouteMidpoint([[-24.1858, -65.2995]]), null);
+  assert.deepEqual(
+    getRouteMidpoint([
+      [-24.18, -65.3],
+      [-24.19, -65.3],
+    ]),
+    [-24.185, -65.3]
+  );
+  // Tramo en L: primer segmento largo (-24.18 -> -24.19) y segundo corto (-65.30 -> -65.299)
+  const lMid = getRouteMidpoint([
+    [-24.18, -65.3],
+    [-24.19, -65.3],
+    [-24.19, -65.299],
+  ]);
+  assert.ok(lMid && lMid[1] === -65.3 && lMid[0] < -24.185 && lMid[0] > -24.19);
+
+  const mapaSrc = readRepoFile('src/pages/MapaPage.jsx');
+  assert.match(mapaSrc, /routePoints:\s*validRoutePoints/);
+  assert.match(mapaSrc, /routePoints:\s*row\.category === 'lluvia'\s*\?\s*sanitizeRoutePoints\(parsed\.routePoints\)\s*:\s*\[\]/);
+
+  const jujuyMapSrc = readRepoFile('src/components/JujuyMap.jsx');
+  assert.match(jujuyMapSrc, /L\.polyline\(/);
 });
 
 
