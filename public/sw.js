@@ -30,8 +30,14 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
-  // Nunca cachear endpoints dinámicos de API ni el propio sw.js
-  if (url.pathname.startsWith('/api/') || url.pathname === '/sw.js') return;
+  // Nunca cachear endpoints dinámicos de API, sw.js ni el manifiesto de versión nativa
+  if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname === '/sw.js' ||
+    url.pathname === '/app-version.json'
+  ) {
+    return;
+  }
 
   // Navegación SPA: network-first con fallback a /index.html cacheado
   if (event.request.mode === 'navigate') {

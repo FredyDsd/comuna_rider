@@ -5,4 +5,11 @@ dist
 .env.production
 .vercel
 
-.vercel
+# Android / Capacitor / Signing secrets
+android/app/google-services.json
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+*.jks
+*.keystore

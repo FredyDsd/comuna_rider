@@ -1,3 +1,5 @@
+import { isNativeAndroid } from './nativePlatform.js';
+
 export const NOTIF_PREFS_STORAGE_KEY = 'comuna_rider_browser_notif_prefs_v1';
 export const NOTIFIED_IDS_STORAGE_KEY = 'comuna_rider_notified_alert_ids_v1';
 
@@ -244,6 +246,7 @@ export async function notifyForAlertRow(
   row,
   { canUseCadeteTools = false, currentUserId = null, onNavigate } = {}
 ) {
+  if (isNativeAndroid()) return false;
   if (getNotificationPermission() !== 'granted') return false;
   const prefs = getNotificationPrefs();
   if (!prefs.enabled) return false;

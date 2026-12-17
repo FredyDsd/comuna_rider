@@ -17,24 +17,24 @@
   - `enforce_map_place_insert_security` / `enforce_map_place_update_security` (`supabase/migration_map_places_v2.sql`): fuerzan `created_at = now()`, `reports_count = 1`, `author_name` desde `profiles`, `verified = false` para no-admins, bloquean teléfonos/fotos en `cliente`, validan URLs de Storage `map-place-photos` y aplican rate limits por hora (`2` lugares/h Nivel 1, `5` lugares/h Nivel 2+). La ventana de 15 min (edición/borrado/reubicación) se habilita para los 3 tipos siempre que `map_place_has_third_party_notes()` sea `false`, evitando colisión con `recalculate_map_place_stats()` mediante `app.map_places_sync` + `pg_trigger_depth() > 1`.
   - `enforce_map_place_note_insert_security` & `enforce_map_place_report_insert_security`: tope de `15` notas/h (+ `30s` cooldown por lugar) y `10` reportes/h (1 reporte abierto por usuario y objetivo en `map_place_reports`).
   - **Storage RLS (`map-place-photos`):** bucket público de solo lectura con escritura restringida por carpeta `{auth.uid()}/` (`<= 512 KB`, JPEG/WebP) y borrado por dueño o Administrador.
+  - **Rate limit anti-spam en SQL (`supabase/migration_push_notifications.sql` + `schema.sql`):** triggers `BEFORE INSERT` que fuerzan `created_at = now()`, bloquean usuarios suspendidos y limitan inserciones por `user_id` en `alerts` (`3 / 10 min` Nivel 1, `10 / 10 min` Nivel 2+), `shifts` (`10 / hora`) y `directory_items` (`10 / hora`) salvo `admin`.
+  - **Notificaciones Push FCM (`push_tokens`, `notification_preferences`, `push_dispatch_log`):** RLS estricto por `auth.uid()`, registro/baja de tokens únicamente mediante RPCs `SECURITY DEFINER` (`register_push_token` y `unregister_push_token`), autenticación de webhook con comparación constante `x-push-webhook-secret`, idempotencia en `push_dispatch_log` (purga a los 14 días) y verificación de rol/baneo/autor/franja horaria en servidor antes de emitir cada push.
 - **Protección contra desbordamientos e inyecciones:**
   - **SQL Injection:** bloqueado porque todas las consultas pasan por el cliente parametrizado de Supabase / RPC tipados.
   - **Tamaños y formatos (`CHECK` en SQL):** límites de longitud en textos, coordenadas geográficas acotadas a Jujuy (`lat` `-24.6..-23.8`, `lng` `-65.7..-64.8`), y validación de fotos (`avatar_url`, `image_url`) hasta `220 KB` con esquema `https://` o `data:image/(jpeg|webp);base64,`. En cliente, `compressAvatarFile` rechaza archivos mayores a `8 MB`.
   - **API `/api/noticias` ([`api/noticias.js`](../api/noticias.js)):** validación anti-SSRF (`isSafePublicHttpUrl` bloquea `localhost`, IPs privadas y esquemas inseguros), descarga por stream acotada a ~48 KB (`readHtmlHeadBounded`), caché CDN (`s-maxage=1800`) + caché en memoria de 5 min y logging estructurado en errores `502`.
 - **Cliente, red y recuperación:**
-  - [`src/lib/supabase.js`](../src/lib/supabase.js): en producción (`import.meta.env.PROD`), ignora cualquier intento de sobreescribir la URL/key desde `localStorage`.
-  - [`vercel.json`](../vercel.json): cabeceras `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy` y `Permissions-Policy` restrictiva.
+  - [`src/lib/supabase.js`](../src/lib/supabase.js): en producción (`import.meta.env.PROD`), ignora cualquier intento de sobreescribir la URL/key desde `localStorage` y usa `flowType: 'pkce'`.
+  - [`vercel.json`](../vercel.json): cabeceras `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy` restrictiva y `Content-Security-Policy` explícita (acotada al puente Capacitor + orígenes reales de Supabase, Open-Meteo, Nominatim, Cloudflare Turnstile y Google Fonts).
   - [`src/components/ErrorBoundary.jsx`](../src/components/ErrorBoundary.jsx) + [`src/lib/errorUtils.js`](../src/lib/errorUtils.js): pantalla de rescate con limpieza de caché local y registro acotado de errores críticos en `public.client_error_logs` (máx. 8 eventos por sesión, sin tokens, contraseñas ni GPS exacto).
 
 ---
 
 ## 2. Pendientes antes de abrir de Beta Cerrada a Público General
 
-La app es segura para operar en **beta cerrada** con repartidores conocidos. Antes de difundir el link públicamente a cualquier persona, conviene cerrar estos 3 puntos contra **bots y spam automatizado**:
+La app es segura para operar en **beta cerrada** con repartidores conocidos. Antes de difundir el link públicamente a cualquier persona, conviene cerrar estos puntos operativos contra **bots y spam automatizado**:
 
-1. **Rate limit anti-spam en Supabase (SQL):**
-   - Hoy no existe un tope por minuto en PostgreSQL si una cuenta recién registrada (`ciudadano`) usa un script directo contra la API para insertar cientos de pines en `alerts`, ni si un bot anónimo inserta filas basura directamente en `client_error_logs` (que hoy permite `INSERT` a `anon` para capturar errores previos al login).
-   - **Acción recomendada:** agregar en triggers un límite por `user_id` (ej. máx. 3 alertas cada 10 minutos para Nivel 1 y máx. 10 publicaciones/hora en `shifts`/`directory_items`) y exigir `authenticated` (o tope por ventana) en `client_error_logs`.
+1. **Rate limit anti-spam en Supabase (SQL):** ✅ **Implementado en código (`migration_push_notifications.sql`)** — pendiente únicamente correr la migración en Supabase SQL Editor. *(Nota opcional a futuro: exigir `authenticated` o tope en `client_error_logs` si se detectara spam anónimo).*
 2. **Anti-bots en registros (Supabase Auth):**
    - Activar **CAPTCHA (Cloudflare Turnstile)** desde el panel de Supabase en **Authentication → Attack Protection** para frenar registros masivos automatizados y proteger el cupo horario de correos.
 3. **Rate Limiting en Vercel Firewall:**

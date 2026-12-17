@@ -13,8 +13,15 @@ import {
 } from '../lib/sosUtils';
 import { notifyForAlertRow } from '../lib/browserNotifications';
 import { useModalBackHandler } from '../lib/useModalBackHandler';
+import {
+  getNativeAppVersionCode,
+  isNativeAndroid,
+  openExternalUrl,
+} from '../lib/nativePlatform';
+import { compareAppVersion, sanitizeInternalDeepLink } from '../lib/pushUtils';
 
 const SOS_STORAGE_KEY = 'comuna_rider_sos_pos_v1';
+const UPDATE_DISMISS_STORAGE_KEY = 'comuna_rider_dismissed_update_v1';
 const SOS_BTN_SIZE = 56; // w-14 h-14
 
 export default function Layout() {
@@ -25,6 +32,9 @@ export default function Layout() {
   const shellRef = useRef(null);
   const [shellBounds, setShellBounds] = useState({ left: 0, width: 448 });
   const [activeSosModal, setActiveSosModal] = useState(null);
+  const [foregroundToast, setForegroundToast] = useState(null);
+  const [appUpdateInfo, setAppUpdateInfo] = useState(null);
+  const [dismissedUpdateBanner, setDismissedUpdateBanner] = useState(false);
 
   const getSafeDefaultPos = useCallback((width) => {
     const safeWidth = width || Math.min(window.innerWidth, 448);
@@ -93,9 +103,68 @@ export default function Layout() {
     return () => window.removeEventListener('resize', syncBounds);
   }, [clampPos]);
 
+  // Toast discreto cuando llega una notificación push FCM con la app en primer plano
+  useEffect(() => {
+    let dismissTimer = null;
+    const handleForegroundPush = (e) => {
+      const detail = e?.detail;
+      if (!detail?.title) return;
+      setForegroundToast({
+        id: Date.now(),
+        title: detail.title,
+        body: detail.body || '',
+        url: sanitizeInternalDeepLink(detail.url || '/'),
+        category: detail.category || 'info',
+      });
+      if (dismissTimer) clearTimeout(dismissTimer);
+      dismissTimer = setTimeout(() => {
+        setForegroundToast(null);
+      }, 6000);
+    };
+
+    window.addEventListener('comuna-native-push-foreground', handleForegroundPush);
+    return () => {
+      if (dismissTimer) clearTimeout(dismissTimer);
+      window.removeEventListener('comuna-native-push-foreground', handleForegroundPush);
+    };
+  }, []);
+
+  // Chequeo de versión nativa contra public/app-version.json (solo en APK Android)
+  useEffect(() => {
+    if (!isNativeAndroid()) return undefined;
+    let active = true;
+
+    Promise.all([
+      getNativeAppVersionCode(),
+      fetch('/app-version.json', { cache: 'no-store' })
+        .then((res) => (res.ok ? res.json() : null))
+        .catch(() => null),
+    ]).then(([currentVersionCode, manifest]) => {
+      if (!active || !manifest) return;
+      const info = compareAppVersion(currentVersionCode, manifest);
+      if (info.status === 'required' || info.status === 'optional') {
+        try {
+          const dismissedCode = sessionStorage.getItem(UPDATE_DISMISS_STORAGE_KEY);
+          if (info.status === 'optional' && dismissedCode === String(info.latestVersionCode)) {
+            setDismissedUpdateBanner(true);
+          }
+        } catch {
+          // Ignora error de sessionStorage
+        }
+        setAppUpdateInfo(info);
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const isMapRoute = location.pathname === '/' || location.pathname === '/mapa';
   const hideSosButton =
-    location.pathname.startsWith('/perfil') || location.pathname.startsWith('/moderador');
+    location.pathname.startsWith('/perfil') ||
+    location.pathname.startsWith('/moderador') ||
+    location.pathname.startsWith('/app');
 
   const checkLatestUnseenSos = useCallback(async () => {
     if (!canUseCadeteTools || !isSupabaseConfigured) return;
@@ -279,6 +348,20 @@ export default function Layout() {
     };
   }, [isDraggingSos, clampPos, triggerOpenSos]);
 
+  const handleDismissOptionalUpdate = () => {
+    setDismissedUpdateBanner(true);
+    try {
+      if (appUpdateInfo?.latestVersionCode) {
+        sessionStorage.setItem(
+          UPDATE_DISMISS_STORAGE_KEY,
+          String(appUpdateInfo.latestVersionCode)
+        );
+      }
+    } catch {
+      // Ignora error de sessionStorage
+    }
+  };
+
   const getScreenTitle = (path) => {
     switch (path) {
       case '/':
@@ -295,6 +378,8 @@ export default function Layout() {
         return 'Mi Perfil';
       case '/moderador':
         return 'Moderador';
+      case '/app':
+        return 'App Android';
       default:
         return 'Cadetes Jujuy';
     }
@@ -311,6 +396,85 @@ export default function Layout() {
       >
         <Header title={getScreenTitle(location.pathname)} />
 
+        {/* Banner descartable de actualización opcional (solo APK Android) */}
+        {appUpdateInfo?.status === 'optional' && !dismissedUpdateBanner && (
+          <div className="fixed top-[calc(4rem+env(safe-area-inset-top,0px))] left-1/2 -translate-x-1/2 w-full max-w-md z-[55] px-3 pt-2 pointer-events-none">
+            <div className="pointer-events-auto rounded-2xl bg-surface-container-lowest border border-primary/30 shadow-lg px-3.5 py-2.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="material-symbols-outlined text-primary text-xl flex-shrink-0">
+                  system_update
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold text-on-surface truncate">
+                    Hay una nueva versión disponible (v{appUpdateInfo.latestVersionName})
+                  </p>
+                  {appUpdateInfo.changelog && (
+                    <p className="text-[11px] text-secondary truncate">{appUpdateInfo.changelog}</p>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center gap-1 flex-shrink-0">
+                <button
+                  type="button"
+                  onClick={() => openExternalUrl(appUpdateInfo.downloadUrl)}
+                  className="px-3 h-8 rounded-full bg-primary text-on-primary text-[11px] font-extrabold active:scale-95"
+                >
+                  Actualizar
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDismissOptionalUpdate}
+                  aria-label="Cerrar aviso de actualización"
+                  className="w-7 h-7 rounded-full hover:bg-surface-container flex items-center justify-center text-secondary"
+                >
+                  <span className="material-symbols-outlined text-base">close</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Toast discreto cuando llega push FCM en primer plano */}
+        {foregroundToast && (
+          <div className="fixed top-[calc(4.5rem+env(safe-area-inset-top,0px))] left-1/2 -translate-x-1/2 w-full max-w-md z-[165] px-3 pointer-events-none">
+            <div className="pointer-events-auto rounded-2xl bg-on-surface text-surface shadow-2xl border border-white/15 px-3.5 py-2.5 flex items-center justify-between gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = foregroundToast.url || '/';
+                  setForegroundToast(null);
+                  navigate(target);
+                }}
+                className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
+              >
+                <span
+                  className={`material-symbols-outlined text-xl flex-shrink-0 ${
+                    foregroundToast.category === 'sos' ? 'text-red-400' : 'text-amber-300'
+                  }`}
+                >
+                  {foregroundToast.category === 'sos' ? 'emergency' : 'notifications_active'}
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold leading-tight truncate">
+                    {foregroundToast.title}
+                  </p>
+                  {foregroundToast.body && (
+                    <p className="text-[11px] opacity-85 truncate mt-0.5">{foregroundToast.body}</p>
+                  )}
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setForegroundToast(null)}
+                aria-label="Cerrar notificación"
+                className="w-7 h-7 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center flex-shrink-0"
+              >
+                <span className="material-symbols-outlined text-base">close</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         <main
           className={
             isMapRoute
@@ -321,7 +485,7 @@ export default function Layout() {
           <Outlet />
         </main>
 
-        {/* Botón circular SOS arrastrable libremente (Todas las páginas salvo Perfil y Moderador, Nivel 2+) */}
+        {/* Botón circular SOS arrastrable libremente (Todas las páginas salvo Perfil, Moderador y /app, Nivel 2+) */}
         {canUseCadeteTools && !hideSosButton && (
           <button
             id="btn-global-sos"
@@ -360,6 +524,47 @@ export default function Layout() {
 
         <BottomNav />
       </div>
+
+      {/* MODAL BLOQUEANTE DE ACTUALIZACIÓN OBLIGATORIA (Solo APK Android antiguo) */}
+      {appUpdateInfo?.status === 'required' && (
+        <div className="fixed inset-0 z-[250] bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-surface-container-lowest rounded-3xl overflow-hidden shadow-2xl border-2 border-primary">
+            <div className="bg-primary text-on-primary px-5 py-4 flex items-center gap-3">
+              <div className="w-10 h-10 rounded-full bg-white/20 flex items-center justify-center flex-shrink-0">
+                <span className="material-symbols-outlined text-2xl">system_update</span>
+              </div>
+              <div>
+                <span className="text-[10px] font-black uppercase tracking-wider opacity-90 block">
+                  Versión desactualizada
+                </span>
+                <h2 className="font-headline-md text-lg font-extrabold leading-tight">
+                  Actualización obligatoria
+                </h2>
+              </div>
+            </div>
+            <div className="p-5 space-y-4">
+              <p className="text-sm text-on-surface leading-relaxed">
+                Tu APK instalado (build {appUpdateInfo.currentVersionCode}) quedó por debajo de la
+                versión mínima compatible ({appUpdateInfo.minSupportedVersionCode}). Descargá la{' '}
+                <strong>v{appUpdateInfo.latestVersionName}</strong> para seguir usando Comuna Rider.
+              </p>
+              {appUpdateInfo.changelog && (
+                <p className="text-xs text-secondary bg-surface-container-low p-3 rounded-xl border border-outline-variant/40">
+                  <strong>Novedades:</strong> {appUpdateInfo.changelog}
+                </p>
+              )}
+              <button
+                type="button"
+                onClick={() => openExternalUrl(appUpdateInfo.downloadUrl)}
+                className="w-full min-h-[48px] rounded-full bg-primary text-on-primary font-label-lg text-sm font-extrabold flex items-center justify-center gap-2 shadow-md active:scale-95"
+              >
+                <span className="material-symbols-outlined text-xl">download</span>
+                <span>Descargar actualización (v{appUpdateInfo.latestVersionName})</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* VENTANA EMERGENTE SOS POR ÚNICA VEZ SUPERPUESTA A TODO (Exclusivo Nivel 2+) */}
       {canUseCadeteTools && activeSosModal && (

@@ -1,6 +1,6 @@
 # Ideas y Mejoras Futuras — Comuna Rider
 
-- **App Android (APK con Capacitor) + Notificaciones Push (FCM) + Botón Instalar PWA:** *(Especificación técnica completa en [`PLAN_APK_NOTIFICACIONES.md`](./PLAN_APK_NOTIFICACIONES.md))*
+- **App Android (APK con Capacitor) + Notificaciones Push (FCM) + Botón Instalar PWA:** ✅ **Implementado** *(pendiente carga de secretos externos según [`GUIA_CONFIGURACION_APK_FCM.md`](./GUIA_CONFIGURACION_APK_FCM.md); especificación en [`PLAN_APK_NOTIFICACIONES.md`](./PLAN_APK_NOTIFICACIONES.md))*
   - **Convivencia Web + APK:** Mantener operativos ambos formatos desde el mismo repositorio y backend en Supabase. Sumar en la web un botón visible para instalar la **PWA** (ideal para iOS o usuarios que no quieran instalar APK) y ofrecer además un **APK Android** para quienes busquen notificaciones nativas en segundo plano.
   - **Actualizaciones automáticas desde Vercel:** Configurar Capacitor para que el APK cargue en vivo `https://comunarider.vercel.app` conservando los plugins nativos (FCM, canales, sonidos) y una pantalla local `offline.html` para zonas sin señal.
   - **Distribución informal (sin Play Store):** Alojar el `.apk` en **GitHub Releases** del repo público (compilable vía GitHub Actions con el mismo `keystore`) y enlazarlo desde `/app` (excluida de `WelcomeGate`) con 3 pasos visuales para Play Protect.

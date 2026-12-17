@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import './index.css';
 import App from './App.jsx';
 import ErrorBoundary from './components/ErrorBoundary.jsx';
+import { isNativeAndroid } from './lib/nativePlatform.js';
 
 // Si un nuevo deploy en Vercel invalida un chunk JS previo, recarga limpiamente una sola vez
 if (typeof window !== 'undefined') {
@@ -28,8 +29,15 @@ createRoot(document.getElementById('root')).render(
   </StrictMode>
 );
 
-if ('serviceWorker' in navigator && import.meta.env.PROD) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(() => {});
-  });
+if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+  if (isNativeAndroid()) {
+    navigator.serviceWorker
+      .getRegistrations()
+      .then((regs) => Promise.all(regs.map((reg) => reg.unregister())))
+      .catch(() => {});
+  } else if (import.meta.env.PROD) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    });
+  }
 }
