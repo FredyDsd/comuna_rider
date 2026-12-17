@@ -25,6 +25,15 @@ export function hasOAuthCallbackParams(locationLike) {
   return /(?:^|[?&#])(access_token|refresh_token|code|error_description)=/i.test(combined);
 }
 
+export function shouldBypassWelcomeGate(locationLike, { isNative = false } = {}) {
+  if (isNative) return true;
+  const rawPath = String(locationLike?.pathname || '').trim().toLowerCase();
+  if (rawPath === '/app' || rawPath.startsWith('/app/')) {
+    return true;
+  }
+  return hasOAuthCallbackParams(locationLike);
+}
+
 function resolveSessionStorage(storage) {
   if (storage !== undefined) return storage;
   return typeof window !== 'undefined' ? window.sessionStorage : null;

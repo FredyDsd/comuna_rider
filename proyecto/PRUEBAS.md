@@ -47,6 +47,13 @@
   - Solo el **Super Admin** puede asignar el rol `Administrador` o degradar/banear a un Administrador común.
 
 ## Pruebas de Endurecimiento Pre-Lanzamiento (Fase 8)
-- **Suite Automatizada (`npm test`):** 9 pruebas en `tests/hardening.test.mjs` cubriendo RSS/anti-SSRF de `/api/noticias`, invariantes RLS/triggers en SQL, preservación de dirección SOS (`buildUpdatedSosExtra`), traducción/timeout (`errorUtils`), limpieza de `alert()`/teléfonos ficticios y configuración PWA/ErrorBoundary/code-splitting.
+- **Suite Automatizada (`npm test`):** pruebas en `tests/hardening.test.mjs` cubriendo RSS/anti-SSRF de `/api/noticias`, invariantes RLS/triggers en SQL, preservación de dirección SOS (`buildUpdatedSosExtra`), traducción/timeout (`errorUtils`), limpieza de `alert()`/teléfonos ficticios, `routePoints` y configuración PWA/ErrorBoundary/code-splitting.
 - **Compilación y Chunks (`npm run build`):** Genera chunks separados (`index`, `vendor-react`, `vendor-supabase` y vistas `lazy`) sin advertencias de chunks `> 500 kB`.
 - **Seguridad en BD:** Un usuario Nivel 1/2 no puede auto-promoverse en `profiles` ni emitir falsos SOS; un visitante anónimo no puede consultar `profiles`, `shifts` ni `directory_items`.
+
+## Pruebas de APK Android, Push FCM y Botón PWA (Fase 11)
+- **Suite Automatizada (`tests/push.test.mjs`):** verifica `isWithinActiveWindow` (franja normal, cruce de medianoche `08–01` en `00, 01, 07, 08, 23` y modo `24 hs`), `shouldReceivePushNow` (toggles y `sos_ignore_quiet_hours`), clasificación de webhooks (`alerts`, `announcements`, `shifts`, `directory_items`), `buildFcmMessage`, `compareAppVersion`, `sanitizeInternalDeepLink`, `shouldBypassWelcomeGate`, invariantes SQL anti-spam/push, `vercel.json` CSP, `capacitor.config.json`, `AndroidManifest.xml`, `sos_alert.wav` y workflow CI.
+- **Pruebas en dispositivos reales (pre-lanzamiento APK):**
+  1. Verificar en Android 13+ y Android < 13 la entrega de los 3 canales (`comuna_sos_v1` con sonido propio, `comuna_info_v1`, `comuna_silent_v1` con `tag` reemplazable) en foreground, background y app cerrada.
+  2. Comprobar descanso nocturno automático `01:00–08:00` hora Jujuy y recepción de SOS al activar *"Recibir SOS también de madrugada"*.
+  3. Confirmar login Google vía `comunarider://auth-callback`, `signOut()` con baja de token, landing `/app` sin `WelcomeGate`, `offline.html` en modo avión y botón Instalar App en Web/PWA.

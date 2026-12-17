@@ -1,0 +1,22 @@
+{
+  "appId": "ar.comunarider.app",
+  "appName": "Comuna Rider",
+  "webDir": "dist",
+  "server": {
+    "url": "https://comunarider.vercel.app",
+    "cleartext": false,
+    "errorPath": "offline.html",
+    "allowNavigation": [
+      "comunarider.vercel.app"
+    ]
+  },
+  "plugins": {
+    "PushNotifications": {
+      "presentationOptions": [
+        "badge",
+        "sound",
+        "alert"
+      ]
+    }
+  }
+}

@@ -1,5 +1,7 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
+import { isNativeAndroid, isPluginAvailable } from '../lib/nativePlatform';
+import { unregisterNativePushToken } from '../lib/nativePush';
 
 const AuthContext = createContext(null);
 
@@ -304,6 +306,22 @@ export function AuthProvider({ children }) {
       throw new Error('Configura VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY primero.');
     }
 
+    if (isNativeAndroid() && isPluginAvailable('Browser')) {
+      const { data, error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo: 'comunarider://auth-callback',
+          skipBrowserRedirect: true,
+        },
+      });
+      if (error) throw error;
+      if (data?.url) {
+        const { Browser } = await import('@capacitor/browser');
+        await Browser.open({ url: data.url });
+      }
+      return data;
+    }
+
     const { data, error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
       options: {
@@ -375,6 +393,9 @@ export function AuthProvider({ children }) {
 
   const signOut = async () => {
     if (isSupabaseConfigured) {
+      if (isNativeAndroid()) {
+        await unregisterNativePushToken().catch(() => {});
+      }
       await supabase.auth.signOut();
     }
     setUser(null);
