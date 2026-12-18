@@ -128,6 +128,7 @@ export default function Header({ title = 'Cadetes Jujuy' }) {
 
   const isNativeNotifActive =
     nativeAndroid &&
+    Boolean(user?.id) &&
     nativePermission === 'granted' &&
     (serverPrefs.controles_enabled ||
       (canUseCadeteTools &&
@@ -152,7 +153,10 @@ export default function Header({ title = 'Cadetes Jujuy' }) {
     setNotifFeedback(null);
     try {
       if (nativeAndroid) {
-        const res = await requestAndRegisterNativePush({ promptIfNeeded: true });
+        const res = await requestAndRegisterNativePush({
+          promptIfNeeded: true,
+          isAuthenticated: Boolean(user?.id),
+        });
         await syncNotifState();
         setNotifFeedback({ type: res.ok ? 'ok' : 'warn', text: res.message });
       } else {
@@ -531,7 +535,9 @@ export default function Header({ title = 'Cadetes Jujuy' }) {
                       ? 'Bloqueadas en el sistema'
                       : activePermissionState === 'granted'
                       ? nativeAndroid
-                        ? 'FCM activo en segundo plano'
+                        ? user?.id
+                          ? 'FCM activo en segundo plano'
+                          : 'Permiso otorgado • Iniciá sesión para vincular'
                         : notifPrefs.enabled
                         ? 'Activas en este dispositivo'
                         : 'Pausadas por vos'
@@ -810,6 +816,36 @@ export default function Header({ title = 'Cadetes Jujuy' }) {
                     )}
                   </div>
                 </div>
+              ) : nativeAndroid ? (
+                activePermissionState === 'granted' && (
+                  <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 space-y-2.5">
+                    <div className="flex items-start gap-2.5">
+                      <span className="material-symbols-outlined text-emerald-700 text-xl flex-shrink-0">
+                        check_circle
+                      </span>
+                      <div className="min-w-0">
+                        <p className="font-label-md text-label-md font-extrabold text-on-surface">
+                          Permiso activado en Android
+                        </p>
+                        <p className="text-xs text-secondary leading-relaxed mt-0.5">
+                          Iniciá sesión para vincular este teléfono a tu cuenta y configurar las
+                          categorías y horarios de alertas.
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closeNotifModal();
+                        navigate('/perfil');
+                      }}
+                      className="w-full h-10 rounded-full bg-primary text-on-primary font-label-md text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-sm active:scale-95"
+                    >
+                      <span className="material-symbols-outlined text-base">person</span>
+                      <span>Iniciar sesión en Perfil</span>
+                    </button>
+                  </div>
+                )
               ) : (
                 notifPermission === 'granted' && (
                   <div className="space-y-2">

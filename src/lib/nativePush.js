@@ -36,7 +36,30 @@ export const ANDROID_CHANNELS = [
   },
 ];
 
+const defaultPushPluginModuleLoader = () => import('@capacitor/push-notifications');
+let pushPluginModuleLoader = defaultPushPluginModuleLoader;
 let channelsCreatedPromise = null;
+
+export function __setPushPluginLoaderForTests(loader) {
+  pushPluginModuleLoader =
+    typeof loader === 'function' ? loader : defaultPushPluginModuleLoader;
+  channelsCreatedPromise = null;
+}
+
+function withTimeout(promise, timeoutMs, timeoutMessage = 'Tiempo de espera agotado.') {
+  let timerId = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timerId = setTimeout(() => {
+      reject(new Error(timeoutMessage));
+    }, timeoutMs);
+  });
+
+  return Promise.race([Promise.resolve(promise), timeoutPromise]).finally(() => {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+    }
+  });
+}
 
 function readCachedFcmToken() {
   try {
@@ -60,26 +83,45 @@ function writeCachedFcmToken(token) {
   }
 }
 
-async function getPushPlugin() {
+// Importante: nunca devolver directamente el Proxy de registerPlugin() desde una
+// función async; ECMAScript invoca `.then` si el valor resuelto es un thenable,
+// y el Proxy de Capacitor trata `.then` como método de plugin inexistente que cuelga el await.
+async function loadPushPlugin() {
   if (!isNativeAndroid() || !isPluginAvailable('PushNotifications')) {
-    return null;
+    return { plugin: null };
   }
-  const mod = await import('@capacitor/push-notifications');
-  return mod?.PushNotifications || null;
+  try {
+    const mod = await pushPluginModuleLoader();
+    return { plugin: mod?.PushNotifications || null };
+  } catch {
+    return { plugin: null };
+  }
 }
 
 export async function ensureAndroidPushChannels() {
-  const PushNotifications = await getPushPlugin();
+  const { plugin: PushNotifications } = await loadPushPlugin();
   if (!PushNotifications || typeof PushNotifications.createChannel !== 'function') {
     return false;
   }
   if (!channelsCreatedPromise) {
     channelsCreatedPromise = Promise.all(
       ANDROID_CHANNELS.map((channel) =>
-        PushNotifications.createChannel(channel).catch(() => {})
+        withTimeout(
+          PushNotifications.createChannel(channel),
+          5000,
+          `Tiempo de espera agotado al crear canal ${channel.id}.`
+        )
+          .then(() => true)
+          .catch(() => false)
       )
     )
-      .then(() => true)
+      .then((results) => {
+        const allOk = results.every(Boolean);
+        if (!allOk) {
+          channelsCreatedPromise = null;
+        }
+        return allOk;
+      })
       .catch(() => {
         channelsCreatedPromise = null;
         return false;
@@ -89,13 +131,17 @@ export async function ensureAndroidPushChannels() {
 }
 
 export async function checkNativePushPermission() {
-  const PushNotifications = await getPushPlugin();
+  const { plugin: PushNotifications } = await loadPushPlugin();
   if (!PushNotifications) return 'unsupported';
   try {
-    const status = await PushNotifications.checkPermissions();
+    const status = await withTimeout(
+      PushNotifications.checkPermissions(),
+      6000,
+      'Tiempo de espera agotado al verificar permisos.'
+    );
     return status?.receive || 'prompt';
   } catch {
-    return 'unsupported';
+    return 'prompt';
   }
 }
 
@@ -108,22 +154,33 @@ export async function registerTokenOnServer(token) {
   try {
     const {
       data: { session },
-    } = await supabase.auth.getSession();
+    } = await withTimeout(
+      supabase.auth.getSession(),
+      10000,
+      'Tiempo de espera agotado al verificar sesión.'
+    );
     if (!session?.user?.id) return false;
 
     const versionCode = await getNativeAppVersionCode();
-    const { error } = await supabase.rpc('register_push_token', {
-      p_token: cleanToken,
-      p_version_code: versionCode,
-    });
+    const { error } = await withTimeout(
+      supabase.rpc('register_push_token', {
+        p_token: cleanToken,
+        p_version_code: versionCode,
+      }),
+      10000,
+      'Tiempo de espera agotado al guardar token FCM.'
+    );
     return !error;
   } catch {
     return false;
   }
 }
 
-export async function requestAndRegisterNativePush({ promptIfNeeded = true } = {}) {
-  const PushNotifications = await getPushPlugin();
+export async function requestAndRegisterNativePush({
+  promptIfNeeded = true,
+  isAuthenticated = null,
+} = {}) {
+  const { plugin: PushNotifications } = await loadPushPlugin();
   if (!PushNotifications) {
     return {
       ok: false,
@@ -131,8 +188,6 @@ export async function requestAndRegisterNativePush({ promptIfNeeded = true } = {
       message: 'Las notificaciones nativas solo están disponibles en el APK Android.',
     };
   }
-
-  await ensureAndroidPushChannels();
 
   let receiveState = await checkNativePushPermission();
   if (receiveState !== 'granted') {
@@ -144,7 +199,11 @@ export async function requestAndRegisterNativePush({ promptIfNeeded = true } = {
       };
     }
     try {
-      const requested = await PushNotifications.requestPermissions();
+      const requested = await withTimeout(
+        PushNotifications.requestPermissions(),
+        60000,
+        'Tiempo de espera agotado al solicitar permiso.'
+      );
       receiveState = requested?.receive || 'denied';
     } catch {
       return {
@@ -166,8 +225,14 @@ export async function requestAndRegisterNativePush({ promptIfNeeded = true } = {
     };
   }
 
+  await ensureAndroidPushChannels();
+
   try {
-    await PushNotifications.register();
+    await withTimeout(
+      PushNotifications.register(),
+      10000,
+      'Tiempo de espera agotado al registrar FCM.'
+    );
     const cached = readCachedFcmToken();
     if (cached) {
       await registerTokenOnServer(cached);
@@ -175,7 +240,10 @@ export async function requestAndRegisterNativePush({ promptIfNeeded = true } = {
     return {
       ok: true,
       permission: 'granted',
-      message: 'Notificaciones push Android activadas.',
+      message:
+        isAuthenticated === false
+          ? 'Permiso otorgado en Android. Iniciá sesión en Perfil para vincular tu dispositivo.'
+          : 'Notificaciones push Android activadas.',
     };
   } catch {
     return {
@@ -195,7 +263,7 @@ export async function syncRegisteredPushToken(userId) {
     return false;
   }
   await ensureAndroidPushChannels();
-  const PushNotifications = await getPushPlugin();
+  const { plugin: PushNotifications } = await loadPushPlugin();
   if (!PushNotifications) return false;
 
   const cached = readCachedFcmToken();
@@ -203,7 +271,11 @@ export async function syncRegisteredPushToken(userId) {
     await registerTokenOnServer(cached);
   }
   try {
-    await PushNotifications.register();
+    await withTimeout(
+      PushNotifications.register(),
+      10000,
+      'Tiempo de espera agotado al registrar FCM.'
+    );
     return true;
   } catch {
     return false;
@@ -230,7 +302,7 @@ export async function initNativePushListeners({
   onDeepLink,
   getUserId,
 } = {}) {
-  const PushNotifications = await getPushPlugin();
+  const { plugin: PushNotifications } = await loadPushPlugin();
   if (!PushNotifications) {
     return () => {};
   }

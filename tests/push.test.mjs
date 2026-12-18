@@ -23,6 +23,13 @@ import {
   sanitizeInternalDeepLink,
 } from '../src/lib/pushUtils.js';
 import { shouldBypassWelcomeGate } from '../src/lib/welcomeGateUtils.js';
+import {
+  __setPushPluginLoaderForTests,
+  checkNativePushPermission,
+  ensureAndroidPushChannels,
+  initNativePushListeners,
+  requestAndRegisterNativePush,
+} from '../src/lib/nativePush.js';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const readRepoFile = (relPath) => fs.readFileSync(path.join(ROOT_DIR, relPath), 'utf8');
@@ -366,5 +373,134 @@ test('Invariantes SQL, Vercel, Capacitor Android, Assets nativos, CI y UI sin al
   ]) {
     const src = readRepoFile(uiPath);
     assert.doesNotMatch(src, /(^|[^\w.])alert\(/m, `Se encontró alert() en ${uiPath}`);
+  }
+});
+
+test('nativePush: evita cuelgue con Proxy thenable de Capacitor al pedir permiso, crear canales y registrar listeners', async () => {
+  const prevWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
+
+  let permissionState = 'prompt';
+  let requestPermissionsCalls = 0;
+  let registerCalls = 0;
+  let thenAccessed = false;
+  const createdChannels = [];
+  const addedListeners = [];
+  const removedListeners = [];
+
+  const pluginImpl = {
+    checkPermissions: async () => ({ receive: permissionState }),
+    requestPermissions: async () => {
+      requestPermissionsCalls += 1;
+      permissionState = 'granted';
+      return { receive: 'granted' };
+    },
+    createChannel: async (channel) => {
+      createdChannels.push(channel.id);
+    },
+    register: async () => {
+      registerCalls += 1;
+    },
+    addListener: async (eventName) => {
+      addedListeners.push(eventName);
+      return {
+        remove: () => {
+          removedListeners.push(eventName);
+        },
+      };
+    },
+  };
+
+  // Replica exacta del Proxy de @capacitor/core registerPlugin(), donde acceder a `.then`
+  // devuelve una función de método inexistente que nunca llama (resolve, reject).
+  const capacitorLikeProxy = new Proxy(
+    {},
+    {
+      get(_, prop) {
+        if (prop === '$$typeof') return undefined;
+        if (prop === 'toJSON') return () => ({});
+        if (prop === 'then') {
+          thenAccessed = true;
+          return () => Promise.reject(new Error('PushNotifications.then() not implemented on android'));
+        }
+        if (Object.prototype.hasOwnProperty.call(pluginImpl, prop)) {
+          return pluginImpl[prop];
+        }
+        return () =>
+          Promise.reject(new Error(`PushNotifications.${String(prop)}() not implemented on android`));
+      },
+    }
+  );
+
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    writable: true,
+    value: {
+      Capacitor: {
+        isNativePlatform: () => true,
+        getPlatform: () => 'android',
+        isPluginAvailable: (name) => name === 'PushNotifications',
+      },
+    },
+  });
+
+  __setPushPluginLoaderForTests(async () => ({ PushNotifications: capacitorLikeProxy }));
+
+  try {
+    const initialPerm = await Promise.race([
+      checkNativePushPermission(),
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('checkNativePushPermission se colgó')), 1000)
+      ),
+    ]);
+    assert.equal(initialPerm, 'prompt');
+
+    const res = await Promise.race([
+      requestAndRegisterNativePush({ promptIfNeeded: true, isAuthenticated: false }),
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('requestAndRegisterNativePush se colgó')), 1000)
+      ),
+    ]);
+
+    assert.equal(res.ok, true);
+    assert.equal(res.permission, 'granted');
+    assert.equal(requestPermissionsCalls, 1);
+    assert.equal(registerCalls, 1);
+    assert.deepEqual(createdChannels.sort(), [
+      'comuna_info_v1',
+      'comuna_silent_v1',
+      'comuna_sos_v1',
+    ]);
+    assert.match(res.message, /Perfil/i);
+
+    assert.equal(await ensureAndroidPushChannels(), true);
+
+    const cleanup = await Promise.race([
+      initNativePushListeners(),
+      new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('initNativePushListeners se colgó')), 1000)
+      ),
+    ]);
+    assert.deepEqual(addedListeners, [
+      'registration',
+      'registrationError',
+      'pushNotificationReceived',
+      'pushNotificationActionPerformed',
+    ]);
+
+    cleanup();
+    assert.deepEqual(removedListeners, [
+      'registration',
+      'registrationError',
+      'pushNotificationReceived',
+      'pushNotificationActionPerformed',
+    ]);
+    assert.equal(thenAccessed, false);
+  } finally {
+    __setPushPluginLoaderForTests(null);
+    if (prevWindowDescriptor) {
+      Object.defineProperty(globalThis, 'window', prevWindowDescriptor);
+    } else {
+      delete globalThis.window;
+    }
   }
 });
