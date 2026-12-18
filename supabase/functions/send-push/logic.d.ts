@@ -1,5 +1,6 @@
 export declare const ALL_AUTHENTICATED_ROLES: readonly string[];
 export declare const CADETE_ROLES: readonly string[];
+export declare const CUSTOM_SOUNDS_MIN_VERSION_CODE: number;
 
 export interface NotificationPrefs {
   sos_enabled?: boolean;
@@ -17,10 +18,17 @@ export interface ClassifiedPush {
   eventType: 'sos' | 'control' | 'admin_announcement' | 'shift' | 'feria';
   eventId: string;
   authorUserId: string | null;
-  channelId: 'comuna_sos_v1' | 'comuna_info_v1' | 'comuna_silent_v1';
+  channelId:
+    | 'comuna_sos_v1'
+    | 'comuna_sos_v2'
+    | 'comuna_control_v2'
+    | 'comuna_info_v1'
+    | 'comuna_silent_v1';
+  legacyChannelId?: 'comuna_sos_v1' | 'comuna_info_v1' | 'comuna_silent_v1';
   priority: 'HIGH' | 'NORMAL';
   ttl: string;
   sound: string | null;
+  legacySound?: string | null;
   tag: string | null;
   allowedRoles: readonly string[];
   title: string;
@@ -67,6 +75,10 @@ export declare function shouldReceivePushNow(
 ): boolean;
 export declare function parseAlertExtraSafe(rawExtra: unknown): Record<string, unknown>;
 export declare function classifyPushWebhookPayload(payload: unknown): ClassifiedPush | null;
-export declare function buildFcmMessage(token: string, classified: ClassifiedPush): FcmPayload;
+export declare function buildFcmMessage(
+  token: string,
+  classified: ClassifiedPush,
+  appVersionCode?: number
+): FcmPayload;
 export declare function timingSafeStringEqual(a: string, b: string): boolean;
 export declare function isDeadFcmTokenError(statusCode: number, responseBody: unknown): boolean;

@@ -104,7 +104,7 @@ test('send-push/logic: clasifica payloads de webhooks (alerts, announcements, sh
     null
   );
 
-  // 1. SOS -> canal comuna_sos_v1, HIGH, solo N2+, sonido propio
+  // 1. SOS -> canal comuna_sos_v2 + soscomuna en v2, fallback comuna_sos_v1 + sos_alert en v1
   const sosClassified = classifyPushWebhookPayload({
     type: 'INSERT',
     table: 'alerts',
@@ -121,16 +121,20 @@ test('send-push/logic: clasifica payloads de webhooks (alerts, announcements, sh
     },
   });
   assert.equal(sosClassified?.eventType, 'sos');
-  assert.equal(sosClassified?.channelId, 'comuna_sos_v1');
+  assert.equal(sosClassified?.channelId, 'comuna_sos_v2');
   assert.deepEqual(sosClassified?.allowedRoles, CADETE_ROLES);
   assert.equal(sosClassified?.url, '/?layer=sos&lat=-24.2365&lng=-65.261');
   const sosMsg = buildFcmMessage('fcm-tok-1', sosClassified);
   assert.equal(sosMsg.message.android.priority, 'HIGH');
-  assert.equal(sosMsg.message.android.notification.sound, 'sos_alert');
-  assert.equal(sosMsg.message.android.notification.channel_id, 'comuna_sos_v1');
+  assert.equal(sosMsg.message.android.notification.sound, 'soscomuna');
+  assert.equal(sosMsg.message.android.notification.channel_id, 'comuna_sos_v2');
   assert.equal(sosMsg.message.data.url, '/?layer=sos&lat=-24.2365&lng=-65.261');
 
-  // 2. Control -> canal comuna_info_v1, N1 + N2+, tolera extra corrupto o nulo
+  const sosMsgV1 = buildFcmMessage('fcm-tok-1', sosClassified, 1);
+  assert.equal(sosMsgV1.message.android.notification.channel_id, 'comuna_sos_v1');
+  assert.equal(sosMsgV1.message.android.notification.sound, 'sos_alert');
+
+  // 2. Control -> canal comuna_control_v2 + notificationpolice en v2, fallback comuna_info_v1 en v1
   const ctrlClassified = classifyPushWebhookPayload({
     type: 'INSERT',
     table: 'public.alerts',
@@ -147,9 +151,15 @@ test('send-push/logic: clasifica payloads de webhooks (alerts, announcements, sh
     },
   });
   assert.equal(ctrlClassified?.eventType, 'control');
-  assert.equal(ctrlClassified?.channelId, 'comuna_info_v1');
+  assert.equal(ctrlClassified?.channelId, 'comuna_control_v2');
   assert.deepEqual(ctrlClassified?.allowedRoles, ALL_AUTHENTICATED_ROLES);
   assert.equal(ctrlClassified?.url, '/?layer=controles&lat=-24.1912&lng=-65.3014');
+  const ctrlMsgV2 = buildFcmMessage('fcm-tok-ctrl', ctrlClassified, 2);
+  assert.equal(ctrlMsgV2.message.android.notification.channel_id, 'comuna_control_v2');
+  assert.equal(ctrlMsgV2.message.android.notification.sound, 'notificationpolice');
+  const ctrlMsgV1 = buildFcmMessage('fcm-tok-ctrl', ctrlClassified, 1);
+  assert.equal(ctrlMsgV1.message.android.notification.channel_id, 'comuna_info_v1');
+  assert.equal(ctrlMsgV1.message.android.notification.sound, undefined);
 
   // 3. Fallback legacy Aviso Admin en alerts -> admin_announcement
   const legacyAdmin = classifyPushWebhookPayload({
@@ -199,7 +209,7 @@ test('send-push/logic: clasifica payloads de webhooks (alerts, announcements, sh
     null
   );
 
-  // 5. Announcements table -> admin_announcement
+  // 5. Announcements table -> admin_announcement (se mantiene en comuna_info_v1 sin sonido policial)
   const ann = classifyPushWebhookPayload({
     type: 'INSERT',
     table: 'announcements',
@@ -207,6 +217,9 @@ test('send-push/logic: clasifica payloads de webhooks (alerts, announcements, sh
   });
   assert.equal(ann?.eventType, 'admin_announcement');
   assert.equal(ann?.channelId, 'comuna_info_v1');
+  const annMsg = buildFcmMessage('tok-ann', ann, 2);
+  assert.equal(annMsg.message.android.notification.channel_id, 'comuna_info_v1');
+  assert.equal(annMsg.message.android.notification.sound, undefined);
 
   // 6. Shifts -> comuna_silent_v1, NORMAL, tag comuna_shifts
   const sh = classifyPushWebhookPayload({
@@ -360,6 +373,19 @@ test('Invariantes SQL, Vercel, Capacitor Android, Assets nativos, CI y UI sin al
   assert.equal(wavBuf.subarray(0, 4).toString('ascii'), 'RIFF');
   assert.equal(wavBuf.subarray(8, 12).toString('ascii'), 'WAVE');
 
+  const mp3Buf = fs.readFileSync(
+    path.join(ROOT_DIR, 'android/app/src/main/res/raw/notificationpolice.mp3')
+  );
+  assert.ok(mp3Buf.length > 1000);
+  const isValidMp3 =
+    mp3Buf.subarray(0, 3).toString('ascii') === 'ID3' ||
+    (mp3Buf[0] === 0xff && (mp3Buf[1] & 0xe0) === 0xe0);
+  assert.equal(isValidMp3, true);
+
+  const m4aBuf = fs.readFileSync(path.join(ROOT_DIR, 'android/app/src/main/res/raw/soscomuna.m4a'));
+  assert.ok(m4aBuf.length > 1000);
+  assert.equal(m4aBuf.subarray(4, 8).toString('ascii'), 'ftyp');
+
   const workflow = readRepoFile('.github/workflows/android-release.yml');
   assert.match(workflow, /assembleRelease/);
   assert.match(workflow, /apksigner/);
@@ -376,7 +402,7 @@ test('Invariantes SQL, Vercel, Capacitor Android, Assets nativos, CI y UI sin al
   }
 });
 
-test('nativePush: evita cuelgue con Proxy thenable de Capacitor al pedir permiso, crear canales y registrar listeners', async () => {
+test('nativePush: evita cuelgue con Proxy thenable de Capacitor al pedir permiso, crear canales v1/v2 y registrar listeners', async () => {
   const prevWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
 
   let permissionState = 'prompt';
@@ -384,6 +410,7 @@ test('nativePush: evita cuelgue con Proxy thenable de Capacitor al pedir permiso
   let registerCalls = 0;
   let thenAccessed = false;
   const createdChannels = [];
+  const deletedChannels = [];
   const addedListeners = [];
   const removedListeners = [];
 
@@ -396,6 +423,9 @@ test('nativePush: evita cuelgue con Proxy thenable de Capacitor al pedir permiso
     },
     createChannel: async (channel) => {
       createdChannels.push(channel.id);
+    },
+    deleteChannel: async ({ id }) => {
+      deletedChannels.push(id);
     },
     register: async () => {
       registerCalls += 1;
@@ -443,7 +473,9 @@ test('nativePush: evita cuelgue con Proxy thenable de Capacitor al pedir permiso
     },
   });
 
-  __setPushPluginLoaderForTests(async () => ({ PushNotifications: capacitorLikeProxy }));
+  __setPushPluginLoaderForTests(async () => ({ PushNotifications: capacitorLikeProxy }), {
+    getVersionCode: async () => 2,
+  });
 
   try {
     const initialPerm = await Promise.race([
@@ -466,10 +498,12 @@ test('nativePush: evita cuelgue con Proxy thenable de Capacitor al pedir permiso
     assert.equal(requestPermissionsCalls, 1);
     assert.equal(registerCalls, 1);
     assert.deepEqual(createdChannels.sort(), [
+      'comuna_control_v2',
       'comuna_info_v1',
       'comuna_silent_v1',
-      'comuna_sos_v1',
+      'comuna_sos_v2',
     ]);
+    assert.deepEqual(deletedChannels, ['comuna_sos_v1']);
     assert.match(res.message, /Perfil/i);
 
     assert.equal(await ensureAndroidPushChannels(), true);
@@ -494,6 +528,20 @@ test('nativePush: evita cuelgue con Proxy thenable de Capacitor al pedir permiso
       'pushNotificationReceived',
       'pushNotificationActionPerformed',
     ]);
+
+    // Verifica compatibilidad retroactiva para APK v1.0.0 (versionCode = 1)
+    createdChannels.length = 0;
+    deletedChannels.length = 0;
+    __setPushPluginLoaderForTests(async () => ({ PushNotifications: capacitorLikeProxy }), {
+      getVersionCode: async () => 1,
+    });
+    assert.equal(await ensureAndroidPushChannels(), true);
+    assert.deepEqual(createdChannels.sort(), [
+      'comuna_info_v1',
+      'comuna_silent_v1',
+      'comuna_sos_v1',
+    ]);
+    assert.deepEqual(deletedChannels, []);
     assert.equal(thenAccessed, false);
   } finally {
     __setPushPluginLoaderForTests(null);

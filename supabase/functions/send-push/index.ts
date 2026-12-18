@@ -18,6 +18,7 @@ const PREF_CHUNK_SIZE = 200;
 interface PushTokenRow {
   fcm_token: string;
   user_id: string;
+  app_version_code?: number | null;
 }
 
 interface NotificationPrefRow extends NotificationPrefs {
@@ -182,7 +183,7 @@ async function fetchActiveTokensForRoles(
   while (true) {
     const { data, error } = await supabase
       .from('push_tokens')
-      .select('fcm_token, user_id, profiles!inner(id, role, is_banned)')
+      .select('fcm_token, user_id, app_version_code, profiles!inner(id, role, is_banned)')
       .eq('is_active', true)
       .eq('profiles.is_banned', false)
       .in('profiles.role', [...allowedRoles])
@@ -310,13 +311,16 @@ Deno.serve(async (req: Request): Promise<Response> => {
     const prefsMap = await fetchNotificationPrefsMap(supabase, uniqueUserIds);
     const currentHourAR = getArgentinaHour(new Date());
 
-    const targetTokens = nonAuthorRows
+    const targetRecipients = nonAuthorRows
       .filter((row) =>
         shouldReceivePushNow(classified.eventType, prefsMap.get(row.user_id), currentHourAR)
       )
-      .map((row) => row.fcm_token);
+      .map((row) => ({
+        token: row.fcm_token,
+        appVersionCode: Number(row.app_version_code || 1),
+      }));
 
-    if (targetTokens.length === 0) {
+    if (targetRecipients.length === 0) {
       return jsonResponse({
         ok: true,
         dedupeKey,
@@ -336,10 +340,10 @@ Deno.serve(async (req: Request): Promise<Response> => {
     let failedCount = 0;
     const deadTokens: string[] = [];
 
-    for (let i = 0; i < targetTokens.length; i += BATCH_CONCURRENCY) {
-      const batch = targetTokens.slice(i, i + BATCH_CONCURRENCY);
+    for (let i = 0; i < targetRecipients.length; i += BATCH_CONCURRENCY) {
+      const batch = targetRecipients.slice(i, i + BATCH_CONCURRENCY);
       const results = await Promise.all(
-        batch.map(async (token): Promise<{ ok: boolean; dead?: boolean; token?: string }> => {
+        batch.map(async (entry): Promise<{ ok: boolean; dead?: boolean; token?: string }> => {
           try {
             const res = await fetch(fcmEndpoint, {
               method: 'POST',
@@ -347,7 +351,9 @@ Deno.serve(async (req: Request): Promise<Response> => {
                 Authorization: `Bearer ${accessToken}`,
                 'Content-Type': 'application/json',
               },
-              body: JSON.stringify(buildFcmMessage(token, classified)),
+              body: JSON.stringify(
+                buildFcmMessage(entry.token, classified, entry.appVersionCode)
+              ),
             });
 
             if (res.ok) {
@@ -358,10 +364,10 @@ Deno.serve(async (req: Request): Promise<Response> => {
             return {
               ok: false,
               dead: isDeadFcmTokenError(res.status, bodyText),
-              token,
+              token: entry.token,
             };
           } catch {
-            return { ok: false, dead: false, token };
+            return { ok: false, dead: false, token: entry.token };
           }
         })
       );

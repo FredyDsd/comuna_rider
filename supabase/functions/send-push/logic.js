@@ -11,6 +11,8 @@ export const CADETE_ROLES = [
   'admin',
 ];
 
+export const CUSTOM_SOUNDS_MIN_VERSION_CODE = 2;
+
 const EVENT_TOGGLE_FIELD = {
   sos: 'sos_enabled',
   control: 'controles_enabled',
@@ -124,10 +126,12 @@ export function classifyPushWebhookPayload(payload) {
         eventType: 'sos',
         eventId,
         authorUserId,
-        channelId: 'comuna_sos_v1',
+        channelId: 'comuna_sos_v2',
+        legacyChannelId: 'comuna_sos_v1',
         priority: 'HIGH',
         ttl: '1800s',
-        sound: 'sos_alert',
+        sound: 'soscomuna',
+        legacySound: 'sos_alert',
         tag: null,
         allowedRoles: CADETE_ROLES,
         title: `🚨 SOS en ${zone}`,
@@ -163,10 +167,12 @@ export function classifyPushWebhookPayload(payload) {
         eventType: 'control',
         eventId,
         authorUserId,
-        channelId: 'comuna_info_v1',
+        channelId: 'comuna_control_v2',
+        legacyChannelId: 'comuna_info_v1',
         priority: 'HIGH',
         ttl: '3600s',
-        sound: null,
+        sound: 'notificationpolice',
+        legacySound: null,
         tag: null,
         allowedRoles: ALL_AUTHENTICATED_ROLES,
         title: `🚔 Control en ${zone}`,
@@ -243,14 +249,33 @@ export function classifyPushWebhookPayload(payload) {
   return null;
 }
 
-export function buildFcmMessage(token, classified) {
+export function buildFcmMessage(
+  token,
+  classified,
+  appVersionCode = CUSTOM_SOUNDS_MIN_VERSION_CODE
+) {
+  const parsedVer = Number(appVersionCode);
+  const useLegacy =
+    Number.isFinite(parsedVer) &&
+    parsedVer > 0 &&
+    parsedVer < CUSTOM_SOUNDS_MIN_VERSION_CODE;
+
+  const channelId =
+    useLegacy && classified.legacyChannelId
+      ? classified.legacyChannelId
+      : classified.channelId;
+  const sound =
+    useLegacy && Object.prototype.hasOwnProperty.call(classified, 'legacySound')
+      ? classified.legacySound
+      : classified.sound;
+
   const androidNotification = {
-    channel_id: classified.channelId,
+    channel_id: channelId,
     icon: 'ic_stat_comuna',
     color: '#EA0029',
   };
-  if (classified.sound) {
-    androidNotification.sound = classified.sound;
+  if (sound) {
+    androidNotification.sound = sound;
   }
   if (classified.tag) {
     androidNotification.tag = classified.tag;

@@ -7,8 +7,9 @@ import {
 import { sanitizeInternalDeepLink } from './pushUtils.js';
 
 export const NATIVE_FCM_TOKEN_STORAGE_KEY = 'comuna_rider_native_fcm_token_v1';
+export const CUSTOM_SOUNDS_MIN_VERSION_CODE = 2;
 
-export const ANDROID_CHANNELS = [
+export const ANDROID_CHANNELS_V1 = [
   {
     id: 'comuna_sos_v1',
     name: 'SOS Emergencias',
@@ -36,14 +37,64 @@ export const ANDROID_CHANNELS = [
   },
 ];
 
+export const ANDROID_CHANNELS = [
+  {
+    id: 'comuna_sos_v2',
+    name: 'SOS Emergencias',
+    description: 'Alertas urgentes de auxilio entre cadetes en ruta',
+    importance: 5,
+    sound: 'soscomuna',
+    vibration: true,
+    visibility: 1,
+  },
+  {
+    id: 'comuna_control_v2',
+    name: 'Controles Policiales',
+    description: 'Operativos de tránsito y controles reportados en el mapa',
+    importance: 4,
+    sound: 'notificationpolice',
+    vibration: true,
+    visibility: 1,
+  },
+  {
+    id: 'comuna_info_v1',
+    name: 'Avisos Oficiales',
+    description: 'Comunicados importantes de Administración',
+    importance: 4,
+    vibration: true,
+    visibility: 1,
+  },
+  {
+    id: 'comuna_silent_v1',
+    name: 'Turnos y Feria',
+    description: 'Avisos silenciosos de turnos publicados y Feria Mulitas',
+    importance: 2,
+    vibration: false,
+    visibility: 1,
+  },
+];
+
+export function getAndroidChannelsForVersion(versionCode) {
+  return Number(versionCode) >= CUSTOM_SOUNDS_MIN_VERSION_CODE
+    ? ANDROID_CHANNELS
+    : ANDROID_CHANNELS_V1;
+}
+
 const defaultPushPluginModuleLoader = () => import('@capacitor/push-notifications');
 let pushPluginModuleLoader = defaultPushPluginModuleLoader;
+let appVersionCodeLoader = getNativeAppVersionCode;
 let channelsCreatedPromise = null;
+let channelsCreatedForVersion = null;
 
-export function __setPushPluginLoaderForTests(loader) {
+export function __setPushPluginLoaderForTests(loader, options = {}) {
   pushPluginModuleLoader =
     typeof loader === 'function' ? loader : defaultPushPluginModuleLoader;
+  appVersionCodeLoader =
+    typeof options?.getVersionCode === 'function'
+      ? options.getVersionCode
+      : getNativeAppVersionCode;
   channelsCreatedPromise = null;
+  channelsCreatedForVersion = null;
 }
 
 function withTimeout(promise, timeoutMs, timeoutMessage = 'Tiempo de espera agotado.') {
@@ -103,9 +154,23 @@ export async function ensureAndroidPushChannels() {
   if (!PushNotifications || typeof PushNotifications.createChannel !== 'function') {
     return false;
   }
-  if (!channelsCreatedPromise) {
-    channelsCreatedPromise = Promise.all(
-      ANDROID_CHANNELS.map((channel) =>
+
+  let versionCode = 1;
+  try {
+    const resolved = Number(await appVersionCodeLoader());
+    if (Number.isFinite(resolved) && resolved >= 1) {
+      versionCode = resolved;
+    }
+  } catch {
+    versionCode = 1;
+  }
+
+  if (!channelsCreatedPromise || channelsCreatedForVersion !== versionCode) {
+    channelsCreatedForVersion = versionCode;
+    const channels = getAndroidChannelsForVersion(versionCode);
+
+    const channelTasks = Promise.all(
+      channels.map((channel) =>
         withTimeout(
           PushNotifications.createChannel(channel),
           5000,
@@ -114,16 +179,30 @@ export async function ensureAndroidPushChannels() {
           .then(() => true)
           .catch(() => false)
       )
-    )
-      .then((results) => {
+    );
+
+    const cleanupTask =
+      versionCode >= CUSTOM_SOUNDS_MIN_VERSION_CODE &&
+      typeof PushNotifications.deleteChannel === 'function'
+        ? withTimeout(
+            PushNotifications.deleteChannel({ id: 'comuna_sos_v1' }),
+            3000,
+            'Tiempo de espera agotado al eliminar canal obsoleto.'
+          ).catch(() => {})
+        : Promise.resolve();
+
+    channelsCreatedPromise = Promise.all([channelTasks, cleanupTask])
+      .then(([results]) => {
         const allOk = results.every(Boolean);
         if (!allOk) {
           channelsCreatedPromise = null;
+          channelsCreatedForVersion = null;
         }
         return allOk;
       })
       .catch(() => {
         channelsCreatedPromise = null;
+        channelsCreatedForVersion = null;
         return false;
       });
   }

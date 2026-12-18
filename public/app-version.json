@@ -1,7 +1,7 @@
 {
-  "latestVersionCode": 1,
-  "latestVersionName": "1.0.0",
+  "latestVersionCode": 2,
+  "latestVersionName": "1.1.0",
   "minSupportedVersionCode": 1,
   "downloadUrl": "https://github.com/FredyDsd/comuna_rider/releases/latest/download/comuna-rider.apk",
-  "changelog": "Primera versión con notificaciones push FCM."
+  "changelog": "Nuevos sonidos propios para alertas SOS y Controles policiales."
 }
